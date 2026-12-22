@@ -113,3 +113,15 @@ def test_the_revert_of_a_move_in_front_of_the_shown_one_puts_the_shown_one_back(
     assert out["ok"] is True, out
     assert out["result"]["reshown"] is None
     assert shown(rig) is rig.handles["s2"] and out["result"]["shownAfter"]["name"] == "S2"
+
+
+def test_a_shown_sequence_that_flame_copied_instead_of_moving_stays_shown_not_the_copy(
+    rig: Rig,
+) -> None:
+    show(rig, "s2")
+    rig.flame.media_panel.move = rig.flame.media_panel.copy
+    env = move(rig, [S2], reel2(rig))
+    assert env["ok"] is False and env["result"]["moved"] == []
+    [copied] = env["result"]["copiedInstead"]
+    assert shown(rig) is rig.handles["s2"]
+    assert uid(shown(rig)) != copied["copy"]["uid"]

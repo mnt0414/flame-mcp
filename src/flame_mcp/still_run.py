@@ -292,7 +292,10 @@ def _proxy_parts(
     notes: list[str] = []
     if inline:
         if proxy.bytes <= limit:
-            attachments.append({"path": proxy.path, "mimeType": PROXY_MIME, "bytes": proxy.bytes})
+            row = {"path": proxy.path, "mimeType": PROXY_MIME, "bytes": proxy.bytes}
+            if not op_args["keep_proxy"]:
+                row["keep"] = False
+            attachments.append(row)
         else:
             notes.append(
                 f"inline: the proxy is still {proxy.bytes} bytes at {proxy.width} px wide, over "

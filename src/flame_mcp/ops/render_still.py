@@ -90,7 +90,10 @@ _DESCRIPTION = (
     "inline=true also returns the PNG as an image next to the text answer, when it is at most "
     f"max_image_bytes (default {DEFAULT_MAX_IMAGE_BYTES}); a larger one is made again 0.75 "
     "times as wide, up to 4 times, and when it still does not fit it is not attached and a note "
-    "in `degraded` says so. The text answer never holds image data: result.attachments names "
+    "in `degraded` says so. keep_proxy=false, which needs inline=true, deletes the PNG once it is "
+    "attached (result.proxy.kept is then false, and its path is gone); a PNG that was not "
+    "attached stays, as in a plan.for_each step, which attaches no image, and so does the "
+    "original TIFF. The text answer never holds image data: result.attachments names "
     "the file. "
     "The preset file is looked for under the presets directory of the Flame version in use "
     f"({PRESETS_DIR_ENV} overrides the root); a missing one is PRECONDITION_UNMET. "
@@ -206,6 +209,11 @@ def _precheck(args: Mapping[str, Any], policy: Any) -> Refusal | None:
             f"max_image_bytes must be an integer {MIN_IMAGE_BYTES} to {MAX_IMAGE_BYTES}, "
             f"got {limit!r}",
         )
+    if args.get("keep_proxy", True) is False and args.get("inline", False) is not True:
+        return Refusal(
+            "INVALID_ARGS",
+            "keep_proxy=false needs inline=true: the PNG would be deleted without being returned",
+        )
     source = args.get("source")
     refused = _source_refusal(source)
     if refused is not None:
@@ -283,6 +291,16 @@ def register(registry: Registry) -> None:
                     description="Also return the PNG as an image block of the answer.",
                     required=False,
                     default=False,
+                ),
+                OperationParam(
+                    name="keep_proxy",
+                    type="boolean",
+                    description=(
+                        "false (with inline=true) deletes the PNG after it has been attached to "
+                        "the answer."
+                    ),
+                    required=False,
+                    default=True,
                 ),
                 OperationParam(
                     name="max_image_bytes",

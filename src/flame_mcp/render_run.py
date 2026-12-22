@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from flame_mcp import envelope as envelope_mod
 from flame_mcp import errors
+from flame_mcp.applog import RENDER_LIST_OFF_LINE
 from flame_mcp.checkpointed import refuse_if_denied
 from flame_mcp.journal import (
     STATE_LANDED,
@@ -418,6 +419,21 @@ def judge_render(
     return RenderJudgement(True, None, None, degraded)
 
 
+RENDER_LIST_HINT: Final[str] = (
+    "No Render / Write File node is on in the Batch group's Render List, which is not the "
+    "same as bypass and which this server neither reads nor changes. Ask the user to turn the "
+    "node on in Flame's Render List, then call again."
+)
+
+
+def _explain_render_list(env: dict[str, Any]) -> None:
+    """Adds the reason and the next step to a failed render that Flame's log explains."""
+    if env.get("ok") is True or not any(RENDER_LIST_OFF_LINE in line for line in env["logs"]):
+        return
+    env["error"] = f"{env['error']} (Flame logged: {RENDER_LIST_OFF_LINE})"
+    env["hint"] = RENDER_LIST_HINT
+
+
 def _reel_key(kind: str, group: Any, reel: Any) -> tuple[str, str]:
     """How Flame names a reel in newClips / reelsAfter: a Desktop reel as `group/reel`."""
     return (kind, f"{group}/{reel}" if kind == "desktop" else str(reel))
@@ -539,7 +555,7 @@ def _finish(
     record = _outcome_record(
         intent_id, group_id, judged.ok, judged.code, judged.message, rows, written, expected, flame
     )
-    return settle_envelope(
+    settled = settle_envelope(
         rt,
         op,
         env,
@@ -553,3 +569,5 @@ def _finish(
         group_id=group_id,
         started=started,
     )
+    _explain_render_list(settled)
+    return settled

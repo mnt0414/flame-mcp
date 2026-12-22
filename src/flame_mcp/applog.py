@@ -17,6 +17,10 @@ DEFAULT_LEVELS: Final[tuple[str, ...]] = ("error", "warn")
 DEFAULT_MAX_LINES: Final[int] = 50
 DEFAULT_MAX_BYTES: Final[int] = 64 * 1024
 CRASH_MARKER: Final[str] = "abnormal termination"
+RENDER_LIST_OFF_LINE: Final[str] = "No render or write file node enabled in the Render List."
+"""What Flame logs, as a `[notice]`, when a Batch render is refused with "Render failed."."""
+KEPT_AT_ANY_LEVEL: Final[tuple[str, ...]] = (RENDER_LIST_OFF_LINE,)
+"""Lines `LogWindow.read` keeps whatever their level is."""
 
 APP_LOG_ENV: Final[str] = "FLAME_MCP_APP_LOG"
 SHELL_LOG_ENV: Final[str] = "FLAME_MCP_SHELL_LOG"
@@ -101,7 +105,11 @@ class LogWindow:
         if levels is None:
             filtered = candidate_lines
         else:
-            filtered = [line for line in candidate_lines if _line_level(line) in levels]
+            filtered = [
+                line
+                for line in candidate_lines
+                if _line_level(line) in levels or any(kept in line for kept in KEPT_AT_ANY_LEVEL)
+            ]
         return LogReadResult(lines=tuple(filtered[-max_lines:]), rotated=rotated, reason=None)
 
     def crash_lines_since(

@@ -321,7 +321,8 @@ def test_a_move_that_moves_only_some_is_partial_and_its_revert_puts_back_only_th
     assert env["ok"] is False and env["errorCode"] == "FLAME_API_ERROR", env
     assert env["error"].startswith("partial:")
     result = env["result"]
-    assert result["partial"] is True and env["partial"] == {"moved": 1, "notMoved": 1}
+    assert result["partial"] is True
+    assert env["partial"] == {"moved": 1, "notMoved": 1, "copiedInstead": 0}
     assert [m["from"]["name"] for m in result["moved"]] == ["c1"]
     assert [m["from"]["name"] for m in result["notMoved"]] == ["d1"]
     assert env["affected"] == 1 and env["journal"]["revert"] is not None
@@ -411,6 +412,62 @@ def test_a_source_that_still_has_its_old_uid_after_the_move_is_reported(rig: Rig
     env = mv(rig, [C1], reel2_selector(rig))
     assert env["ok"] is True, env
     assert any("old uid" in note for note in env["degraded"])
+
+
+def test_a_move_that_flame_turned_into_a_copy_fails_and_records_nothing(rig: Rig) -> None:
+    # Flame 2025.2.4, 2026-11-26: a move run while Batch was in ClipSelect logged "Selection
+    # contains locked clips." and left the source in place with a copy in the destination
+    rig.flame.media_panel.move = rig.flame.media_panel.copy
+    env = mv(rig, [C1], reel2_selector(rig))
+    assert env["ok"] is False and env["errorCode"] == "FLAME_API_ERROR", env
+    assert "copied" in env["error"]
+    result = env["result"]
+    assert result["moved"] == []
+    [copied] = result["copiedInstead"]
+    assert copied["from"]["name"] == "c1" and copied["copy"]["name"] == "c1"
+    assert copied["copy"]["uid"] != copied["from"]["uid"]
+    assert env["affected"] == 0 and env["journal"]["revert"] is None
+    _intent, outcome = rig.records()
+    assert outcome["created"] is None
+    assert names(rig.handles["reel_group"].reels[0]) == ["c1"]
+    assert names(rig.handles["reel2"]) == ["c1"]
+
+
+def test_a_move_where_flame_copied_one_source_is_partial_and_reverts_only_the_moved(
+    rig: Rig,
+) -> None:
+    real_move = rig.flame.media_panel.move
+    copy = rig.flame.media_panel.copy
+
+    def moves_the_first_copies_the_second(source: Any, destination: Any) -> list[Any]:
+        return list(real_move(source[0], destination)) + list(copy(source[1], destination))
+
+    [second] = desk_clips(rig, "d1")
+    rig.flame.media_panel.move = moves_the_first_copies_the_second
+    env = mv(rig, [C1, second], reel2_selector(rig))
+    assert env["ok"] is False and env["error"].startswith("partial:"), env
+    result = env["result"]
+    assert result["partial"] is True
+    assert [m["from"]["name"] for m in result["moved"]] == ["c1"]
+    assert [m["from"]["name"] for m in result["copiedInstead"]] == ["d1"]
+    assert env["affected"] == 1 and env["journal"]["revert"] is not None
+    assert "d1" in names(rig.handles["reel3"])
+    rig.flame.media_panel.move = real_move
+    out = revert(rig, env)
+    assert out["ok"] is True, out
+    assert names(rig.handles["reel_group"].reels[0]) == ["c1"]
+    assert names(rig.handles["reel2"]) == ["d1"]
+
+
+def test_a_copied_source_and_one_that_did_not_move_are_both_named_in_a_partial(rig: Rig) -> None:
+    copy = rig.flame.media_panel.copy
+    rig.flame.media_panel.move = lambda source, destination: copy(source[0], destination)
+    [second] = desk_clips(rig, "d1")
+    env = mv(rig, [C1, second], reel2_selector(rig))
+    assert env["ok"] is False and env["error"].startswith("partial:"), env
+    assert "d1" in env["error"] and "copied" in env["error"]
+    assert env["partial"] == {"moved": 0, "notMoved": 1, "copiedInstead": 1}
+    assert env["affected"] == 0 and env["journal"]["revert"] is None
 
 
 def test_move_conflicts_when_the_destination_changed_between_the_read_and_the_write(

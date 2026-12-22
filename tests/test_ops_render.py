@@ -10,6 +10,7 @@ by scripts/p2_3c_render_e2e.py; a test here describes the FAKE where it looks at
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ from fake_media_tree import (
     PyRenderNode,
     PyWriteFileNode,
 )
-from flame_mcp import render_files, transport
+from flame_mcp import applog, render_files, transport
 from flame_mcp.journal import Index, IntentView
 from flame_mcp.policy import Policy
 from flame_mcp.render_plan import preflight_problems
@@ -649,6 +650,27 @@ def test_a_render_that_raises_is_a_flame_api_error_with_the_files_it_left(
     (outcome,) = outcomes(rig)
     assert outcome["ok"] is False and outcome["errorCode"] == "FLAME_API_ERROR"
     assert rig.runtime.guard.blocked() == []
+
+
+@pytest.mark.parametrize("logged", [True, False])
+def test_a_render_refused_by_the_render_list_says_so_only_when_flame_logged_it(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, logged: bool
+) -> None:
+    add_writer(rig, tmp_path, last=4)
+    bg(rig).render_raises = "Render failed."
+    line = f"[notice] 41 messageAccumulator.C:464 Batch : {applog.RENDER_LIST_OFF_LINE}"
+    real = transport.exec
+
+    def with_log(*args: Any, **kwargs: Any) -> Any:
+        answer = real(*args, **kwargs)
+        return dataclasses.replace(answer, app_log=(line,)) if logged else answer
+
+    monkeypatch.setattr(transport, "exec", with_log)
+    env = render(rig)
+    assert env["ok"] is False and env["errorCode"] == "FLAME_API_ERROR"
+    assert env["error"].startswith("RuntimeError: Render failed.")
+    assert ("Render List" in env["error"]) is logged
+    assert ("Render List" in env["hint"]) is logged
 
 
 def test_a_render_that_raises_after_some_frames_reads_partial(rig: Rig, tmp_path: Path) -> None:

@@ -1285,6 +1285,7 @@ def test_the_declarations(rig: Rig) -> None:
         "output_dir",
         "max_width",
         "inline",
+        "keep_proxy",
         "max_image_bytes",
         "timeout_s",
     ]
@@ -1362,6 +1363,87 @@ def test_without_inline_the_tool_result_is_text_only(tmp_path: Path, image: Path
     make_image(image)
     result = serve_and_call(tmp_path, "full", {"source": {"path": str(image)}})
     assert len(result.content) == 1 and isinstance(result.content[0], types.TextContent)
+
+
+def test_keep_proxy_false_attaches_the_png_and_leaves_no_file(
+    tmp_path: Path, image: Path, still_env: dict[str, Path]
+) -> None:
+    make_image(image)
+    args = {"source": {"path": str(image)}, "inline": True, "keep_proxy": False}
+    result = serve_and_call(tmp_path, "full", args)
+    assert result.is_error is False and len(result.content) == 2
+    env = result.structured_content
+    assert env is not None and env["result"]["proxy"]["kept"] is False
+    assert not Path(env["result"]["proxy"]["path"]).parent.exists()
+    assert image.is_file()
+
+
+def test_the_png_stays_when_keep_proxy_is_not_given(rig: Rig) -> None:
+    env = still(rig, inline=True)
+    result = server_mod._tool_result(env, "full")
+    assert len(result.content) == 2
+    assert Path(env["result"]["proxy"]["path"]).is_file()
+    assert result.structured_content is not None
+    assert "kept" not in result.structured_content["result"]["proxy"]
+
+
+def test_a_proxy_that_could_not_be_deleted_is_not_reported_as_gone(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = still(rig, inline=True, keep_proxy=False)
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(str(self))
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    result = server_mod._tool_result(env, "full")
+    assert len(result.content) == 2 and result.structured_content is not None
+    assert "kept" not in result.structured_content["result"]["proxy"]
+    assert Path(env["result"]["proxy"]["path"]).is_file()
+
+
+def test_a_step_of_a_loop_attaches_nothing_and_keeps_the_png(rig: Rig) -> None:
+    env = still(rig, inline=True, keep_proxy=False)
+    assert "kept" not in env["result"]["proxy"]  # what a plan.for_each step reports
+    loop = {**env, "execution": {**env["execution"], "op": "plan.for_each"}}
+    assert len(server_mod._tool_result(loop, "full").content) == 1
+    assert Path(env["result"]["proxy"]["path"]).is_file()
+
+
+def test_keep_proxy_false_keeps_a_png_that_could_not_be_attached(rig: Rig) -> None:
+    env = still(rig, inline=True, keep_proxy=False, max_image_bytes=1000)
+    assert env["ok"] is True and "attachments" not in env["result"]
+    server_mod._tool_result(env, "full")
+    assert Path(env["result"]["proxy"]["path"]).is_file()
+    assert "kept" not in env["result"]["proxy"]
+
+
+def test_keep_proxy_false_leaves_the_original_tiff(rig: Rig) -> None:
+    env = still(rig, inline=True, keep_proxy=False)
+    assert env["ok"] is True, env
+    server_mod._tool_result(env, "full")
+    assert not Path(env["result"]["proxy"]["path"]).exists()
+    assert Path(env["result"]["original"]["path"]).is_file()
+
+
+def test_keep_proxy_false_without_inline_is_refused(rig: Rig) -> None:
+    env = still(rig, keep_proxy=False)
+    assert env["errorCode"] == "INVALID_ARGS" and "inline" in env["error"]
+
+
+def test_discard_unkept_never_deletes_outside_the_stills_directory(
+    tmp_path: Path, still_env: dict[str, Path]
+) -> None:
+    outside = make_png(tmp_path / "proxy.png")
+    kept = still_env["stills"] / "x"
+    kept.mkdir(parents=True)
+    other_name = make_png(kept / "frame.png")
+    rows = [
+        {"path": str(p), "mimeType": "image/png", "bytes": 1, "keep": False}
+        for p in (outside, other_name)
+    ]
+    still_proxy.discard_unkept({"ok": True, "result": {"attachments": rows}})
+    assert outside.is_file() and other_name.is_file()
 
 
 def test_a_failed_call_has_no_image_block(tmp_path: Path) -> None:

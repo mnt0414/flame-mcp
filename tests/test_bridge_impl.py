@@ -1976,3 +1976,84 @@ def test_home_is_replaced_in_a_syntax_error_traceback_too(
     resp = send_request(_sock(bridge), _exec_req("s1", "x = '/Users/someone/a", "main", 5))
     assert resp["errorCode"] == "FLAME_API_ERROR"
     assert "/Users/someone" not in json.dumps(resp)
+
+
+def _plain_exec_req(req_id: str, code: str, timeout_s: float = 5) -> dict[str, Any]:
+    return {
+        "v": 1,
+        "id": req_id,
+        "kind": "exec",
+        "code": code,
+        "thread": "main",
+        "timeoutS": timeout_s,
+    }
+
+
+def test_exec_splits_the_queued_time_into_relay_and_idle_waits(
+    bridge_factory: Callable[..., impl.Bridge], loop: FakeMainLoop
+) -> None:
+    bridge = bridge_factory()
+    bridge.start()
+    result: dict[str, Any] = {}
+
+    def client() -> None:
+        result["resp"] = send_request(_sock(bridge), _plain_exec_req("1", "_result = 1"), timeout=5)
+
+    t = threading.Thread(target=client)
+    t.start()
+    loop.run_until(lambda: "resp" in result, timeout=5)
+    t.join(5)
+    resp = result["resp"]
+    assert resp["ok"] is True
+    assert isinstance(resp["relayWaitMs"], int)
+    assert isinstance(resp["idleWaitMs"], int)
+    assert resp["relayWaitMs"] + resp["idleWaitMs"] <= resp["queuedMs"] + 1
+
+
+def test_idle_wait_counts_the_time_flame_holds_the_scheduled_callback(
+    bridge_factory: Callable[..., impl.Bridge], loop: FakeMainLoop
+) -> None:
+    held: list[Callable[[], None]] = []
+    bridge = bridge_factory(schedule=held.append)
+    bridge.start()
+    result: dict[str, Any] = {}
+
+    def client() -> None:
+        result["resp"] = send_request(_sock(bridge), _plain_exec_req("1", "_result = 1"), timeout=5)
+
+    t = threading.Thread(target=client)
+    t.start()
+    loop.run_until(lambda: bool(held), timeout=5)
+    time.sleep(0.15)
+    held[0]()
+    t.join(5)
+    resp = result["resp"]
+    assert resp["ok"] is True
+    assert resp["idleWaitMs"] >= 150
+    assert resp["relayWaitMs"] < 150
+
+
+def test_a_cancelled_callback_that_runs_late_logs_how_long_flame_held_it(
+    bridge_factory: Callable[..., impl.Bridge], loop: FakeMainLoop, scratch_dir: Path
+) -> None:
+    held: list[Callable[[], None]] = []
+    bridge = bridge_factory(schedule=held.append)
+    bridge.start()
+    result: dict[str, Any] = {}
+
+    def client() -> None:
+        result["resp"] = send_request(
+            _sock(bridge), _plain_exec_req("late1", "_result = 1", timeout_s=0.2), timeout=5
+        )
+
+    t = threading.Thread(target=client)
+    t.start()
+    loop.run_until(lambda: bool(held), timeout=5)
+    t.join(5)
+    assert result["resp"]["errorCode"] == "TIMEOUT"
+    held[0]()
+    for handler in logging.getLogger(bridge._logger.name).handlers:
+        handler.flush()
+    log_text = (scratch_dir / "bridge.log").read_text(encoding="utf-8")
+    assert "cancelled callback ran late" in log_text
+    assert "idleWaitMs=" in log_text

@@ -67,13 +67,14 @@ BIT_DEPTHS: Final[tuple[int, ...]] = (8, 10, 12, 16, 32)
 _DESCRIPTION = (
     "Reformat clips on the Desktop in place or on a copy. "
     f"`targets`: 1 to {MAX_SOURCES} wiretap / path / selection selectors, each one PyClip in a "
-    f"Desktop reel. width and height are required, even, {MIN_SIZE} to {MAX_SIZE} (an odd size "
-    "is refused, never rounded). Flame gets ratio = round(width / height, 6) unless `ratio` is "
-    "passed, resize_mode 'Fill' unless given, and bit_depth / scan_mode / frame_rate only when "
-    "given; start_frame is applied with PyClip.change_start_frame. "
+    f"Desktop reel. width and height are required, {MIN_SIZE} to {MAX_SIZE} (the "
+    "width must be even: Flame refuses an odd one; an odd height is passed on as it is). Flame "
+    "gets ratio = round(width / height, 6) unless "
+    "`ratio` is passed, resize_mode 'Fill' unless given, and bit_depth / scan_mode / "
+    "frame_rate only when given; start_frame is applied with PyClip.change_start_frame. "
     "Refused before anything is written: a target that is not a PyClip (a sequence, a reel ...) "
     "or is inside a library (PRECONDITION_UNMET), inside a reel of a Batch group or listed twice "
-    "(INVALID_ARGS), an odd or out-of-range size (INVALID_ARGS), and -- unless "
+    "(INVALID_ARGS), an out-of-range size or an odd width (INVALID_ARGS), and -- unless "
     "allow_aspect_change=true -- a width / height ratio that differs from a clip's PyClip.ratio "
     f"by more than {RATIO_TOLERANCE} (PRECONDITION_UNMET; result.aspect lists every clip's "
     "ratio). "
@@ -171,8 +172,8 @@ def _size_problem(name: str, value: Any) -> str | None:
         return None
     if not MIN_SIZE <= value <= MAX_SIZE:
         return f"{name} must be {MIN_SIZE} to {MAX_SIZE}, got {value!r}"
-    if int(value) % 2 != 0:
-        return f"{name} must be even, got {value!r} (an odd size is not rounded)"
+    if name == "width" and value % 2:
+        return f"width must be even (Flame refuses an odd width), got {value!r}"
     return None
 
 
@@ -250,7 +251,7 @@ def register(registry: Registry) -> None:
                 OperationParam(
                     name="height",
                     type="number",
-                    description=f"New height in pixels: an even integer, {MIN_SIZE} to {MAX_SIZE}.",
+                    description=f"New height in pixels: an integer, {MIN_SIZE} to {MAX_SIZE}.",
                     required=True,
                     integer=True,
                     minimum=MIN_SIZE,

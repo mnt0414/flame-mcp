@@ -103,6 +103,16 @@ def test_level_filtering_default_is_error_and_warn(scratch_dir: Path) -> None:
     assert result.lines == ("[error] bad", "[warn] hmm")
 
 
+def test_the_render_list_line_is_kept_though_it_is_a_notice(scratch_dir: Path) -> None:
+    log_path = scratch_dir / "app.log"
+    log_path.write_text("", encoding="utf-8")
+    window = applog.LogWindow(log_path)
+    mark = window.mark()
+    line = f"[notice] 1 messageAccumulator.C:464 Batch : {applog.RENDER_LIST_OFF_LINE}"
+    log_path.write_text(f"[notice] 1 x.C:1 other\n{line}\n", encoding="utf-8")
+    assert window.read(mark).lines == (line,)
+
+
 def test_level_filtering_custom_levels(scratch_dir: Path) -> None:
     path = scratch_dir / "app.log"
     path.write_text("")

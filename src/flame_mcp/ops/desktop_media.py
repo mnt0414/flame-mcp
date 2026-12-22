@@ -99,6 +99,11 @@ _MOVE_DESCRIPTION = (
     "Only some of them: FLAME_API_ERROR whose message starts with 'partial:', result.partial = "
     "true and the envelope's partial {moved, notMoved}; what moved is journaled (journal state "
     "partial), so journal.revert puts it back. "
+    "Flame can copy instead of moving (the source stays in its old parent and a new entry with "
+    "another uid lands in the destination): that source is in copiedInstead [{from, copy}], not "
+    "in moved; the copy is not journaled, so journal.revert leaves it (delete it with "
+    "desktop.delete). All sources copied: FLAME_API_ERROR; some: 'partial:' as above, and the "
+    "envelope's partial also has copiedInstead. "
     "JOURNAL as desktop.copy (intent with the destination's uids -> compare-and-swap -> outcome "
     "with the moves). Envelope journal = {group, id, revert}. journal.check of a call whose "
     "answer was lost: all old uids gone and as many new entries as sources = landed (the moves "
@@ -161,7 +166,8 @@ def _move_to_python(args: Mapping[str, Any]) -> str:
         f"_result = _dm_move(dest, {listed}, {args.get(EXPECTED_ARG)!r})",
         "_affected = len(_result['moved'])",
         "_partial = (\n"
-        "    {'moved': len(_result['moved']), 'notMoved': len(_result['notMoved'])}\n"
+        "    {'moved': len(_result['moved']), 'notMoved': len(_result['notMoved']),\n"
+        "     'copiedInstead': len(_result['copiedInstead'])}\n"
         "    if _result['partial'] else None\n"
         ")",
         raise_on_error_src(),

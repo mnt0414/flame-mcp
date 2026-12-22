@@ -301,8 +301,6 @@ def test_the_target_can_be_addressed_by_path_and_by_selection(rig: Rig) -> None:
 @pytest.mark.parametrize(
     ("fields", "fragment"),
     [
-        ({"width": 961}, "even"),
-        ({"height": 541}, "even"),
         ({"width": 22}, "24"),
         ({"height": 22}, "24"),
         ({"width": 16386}, "16384"),
@@ -327,10 +325,16 @@ def test_an_invalid_argument_is_refused_before_anything_is_written(
     assert rig.exec.calls == [] and untouched_world(rig)
 
 
-def test_an_odd_size_is_not_rounded(rig: Rig) -> None:
-    env = reformat(rig, width=1921, height=1080)
-    assert env["errorCode"] == "INVALID_ARGS" and "1921" in env["error"]
-    assert rig.handles["clipx"].width == 1920 and untouched_world(rig)
+def test_an_odd_height_is_accepted_and_not_rounded(rig: Rig) -> None:
+    env = reformat(rig, width=960, height=541, allow_aspect_change=True)
+    assert env["ok"] is True, env
+    assert (rig.handles["clipx"].width, rig.handles["clipx"].height) == (960, 541)
+
+
+def test_an_odd_width_is_refused_and_nothing_is_sent(rig: Rig) -> None:
+    env = reformat(rig, width=961, height=540, allow_aspect_change=True)
+    assert env["errorCode"] == "INVALID_ARGS" and "width must be even" in env["error"], env
+    assert rig.exec.calls == [] and untouched_world(rig)
 
 
 def test_a_non_ascii_frame_rate_is_refused_and_nothing_is_sent(rig: Rig) -> None:
@@ -624,7 +628,7 @@ def test_the_smallest_and_the_largest_size_are_accepted(rig: Rig) -> None:
     small = reformat(rig, width=24, height=24, allow_aspect_change=True)
     big = reformat(
         rig, [wt(_has(rig, "a").get_wiretap_node_id())], 16384, 9216
-    )  # 16:9, the largest even size
+    )  # 16:9, the largest width
     assert small["ok"] is True, small
     assert big["ok"] is True, big
     assert (rig.handles["clipx"].width, rig.handles["clipx"].height) == (24, 24)

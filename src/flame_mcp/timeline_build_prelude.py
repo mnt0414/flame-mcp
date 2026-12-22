@@ -13,7 +13,10 @@ What it encodes (measured on Flame 2025.2.4):
     sequence's start timecode is.
   - `seq.overwrite(clip, time, track)` / `seq.insert(clip, time, track)` put the clip's used range
     (the whole clip, or the range between its in / out marks, the out mark not included) at `time`
-    in `track`; a time after the end of the track leaves a Gap in between; insert moves only the
+    in `track`; a clip of another frame rate keeps its time, so its length changes (59.94 fps in
+    23.976 fps: 195 frames became 78), but 23.976 fps in 25 fps keeps its
+    frames (72 stayed 72; 2025.2.4 and 2026.2.3); a time after
+    the end of the track leaves a Gap in between; insert moves only the
     track it is given. Putting a clip into an empty sequence can change the sequence's start_frame.
   - `PyTrack.cut(time)` / `PySequence.cut(time)`: `time` becomes the first frame of the right
     part; a cut at the first frame of a segment, or outside the track's segments, changes nothing
@@ -291,10 +294,74 @@ def _tb_expected_length(clip):
     return None
 
 
-def _tb_placement_problem(parent, version, track, at, name, length):
+def _tb_clip_source_names(clip):
+    # the source_name of the clip's own media segments: a renamed clip keeps them, so they, not
+    # its name, are what the put segment shows; None when they cannot be read
+    names = []
+    try:
+        for ver in list(clip.versions):
+            for trk in list(ver.tracks):
+                for seg in list(trk.segments):
+                    found = _v(seg.source_name)
+                    if found and found not in names:
+                        names.append(found)
+    except BaseException:
+        return None
+    return names
+
+
+def _tb_rate(obj):
+    # (the frame rate as Flame writes it, its number): '59.94 fps NDF' gives 59.94, None when it
+    # cannot be read as a number above 0
+    text = _try(lambda: str(_v(obj.frame_rate)))
+    try:
+        rate = float(text.split()[0])
+    except (AttributeError, IndexError, ValueError):
+        return text, None
+    return text, rate if rate > 0 else None
+
+
+def _tb_length_fits(clip, parent, length, found, row, warnings):
+    # is a put segment of `found` frames the clip's `length` frames? Flame keeps the time of a
+    # clip of another rate, so the length is compared in the sequence's frames; one frame next to
+    # it is a warning, not a failure (in / out marks round at both ends). 23.976 fps in 25 fps
+    # keeps its frames; the other pairs of 23.976, 24 and 25 are taken to do the same (not told
+    # apart yet), and for 29.97 / 30 and 59.94 / 60 it is not known: a length that is not the
+    # expected one but is the clip's own or the converted one is a warning
+    clip_text, clip_rate = _tb_rate(clip)
+    seq_text, seq_rate = _tb_rate(parent)
+    if clip_rate is None or seq_rate is None:
+        warnings.append(
+            'a frame rate could not be read (clip ' + repr(clip_text) + ', sequence '
+            + repr(seq_text) + '), so the length was compared without converting it'
+        )
+        return found == length
+    if clip_rate == seq_rate:
+        return found == length
+    converted = length * seq_rate / clip_rate
+    nearest = max(1, int(converted + 0.5))
+    keeps = all(23.9 < rate < 25.1 for rate in (clip_rate, seq_rate))
+    expected = length if keeps else nearest
+    row.update(expectedLength=expected, clipLength=length,
+               frameRates={'clip': clip_text, 'sequence': seq_text})
+    if found == expected:
+        return True
+    own = abs(seq_rate / clip_rate - 1) < 0.01 and found == length
+    if not own and abs(found - converted) > 1.000001:
+        return False
+    warnings.append(
+        'the put segment is ' + str(found) + ' frame(s) long; ' + str(length) + ' at '
+        + clip_text + ' convert to ' + str(nearest) + ' at ' + seq_text
+    )
+    return True
+
+
+def _tb_placement_problem(parent, version, track, at, clip, name, sources, length,
+                          warnings):
     # why the clip is not in the track as asked (None when it is): a media segment must start at
-    # `at`, carry the clip's name as source_name (an empty source_name skips that comparison)
-    # and be as long as the clip's used range
+    # `at`, carry the clip's name or the source_name of the clip's own media as source_name (an
+    # empty source_name skips that comparison) and be as long as the clip's used range, in the
+    # sequence's frames when the two frame rates differ
     index, found = _tl_find_at(parent, version, track, at)
     if found is None or _j(found.type) == 'Gap':
         return None, 'no media segment starts at ' + str(at) + ' in track ' + str(track)
@@ -302,16 +369,22 @@ def _tb_placement_problem(parent, version, track, at, name, length):
     found_length = found.record_out.frame - found.record_in.frame + 1
     name_checked = name is not None and found_name != ''
     row = {'expectedName': name, 'foundName': found_name, 'nameChecked': name_checked,
-           'expectedLength': length, 'foundLength': found_length}
-    if name_checked and found_name != name:
+           'clipSourceNames': sources, 'expectedLength': length, 'foundLength': found_length}
+    if name_checked and found_name != name and found_name not in (sources or []):
         return row, (
             'the segment at ' + str(at) + ' has source_name ' + repr(found_name) + ', not '
-            + repr(name)
+            + repr(name) + ' (the clip)'
+            + (' or one of ' + repr(sources) + ' (its media)' if sources else '')
         )
-    if length is not None and found_length != length:
+    if length is not None and not _tb_length_fits(
+        clip, parent, length, found_length, row, warnings
+    ):
+        rates = row.get('frameRates')
         return row, (
             'the segment at ' + str(at) + ' is ' + str(found_length) + ' frame(s) long, the '
-            'clip brings ' + str(length)
+            'clip brings ' + str(row['expectedLength'])
+            + ('' if rates is None else ' (' + str(length) + ' at ' + rates['clip'] + ', the '
+               'sequence is ' + rates['sequence'] + ')')
         )
     return row, None
 
@@ -331,6 +404,7 @@ def _tb_put(parent, version, track, clip, at, mode):
     fp_before = _tl_fingerprint(parent)['fingerprint']
     audio_before = _tb_audio_read(parent)
     start_before = out['before']['startFrame']
+    sources = _tb_clip_source_names(clip)
     out.update(after=None, returned=None, changed=None, placed=None, placement=None,
                startFrame=None, audio=None, warnings=[], ran=True)
     trk = list(list(parent.versions)[version].tracks)[track]
@@ -359,7 +433,8 @@ def _tb_put(parent, version, track, clip, at, mode):
     out['placed'] = _tb_placed(parent, version, track, at)
     length = _tb_expected_length(clip)
     out['placement'], problem = _tb_placement_problem(
-        parent, version, track, at, out['source']['name'], length
+        parent, version, track, at, clip, out['source']['name'], sources, length,
+        out['warnings']
     )
     if problem is not None:
         return _te_fail(

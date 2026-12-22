@@ -412,6 +412,33 @@ def test_node_list_paging_and_missing_group() -> None:
     assert missing["opErrorCode"] == "SELECTOR_EMPTY"
 
 
+@pytest.mark.parametrize(
+    ("wanted", "names"),
+    [
+        ("Blur", ["blur1"]),
+        ("blur", ["blur1"]),
+        ("PyActionNode", ["action1"]),
+        ("Write File", []),
+    ],
+)
+def test_node_list_type_keeps_only_that_type(wanted: str, names: list[str]) -> None:
+    flame, _h = make_batch_world()
+    args = {"target": BG1, "limit": 50, "type": wanted}
+    result = run_op(make_registry(), "node.list", args, flame)
+    assert result["opError"] is None
+    assert [i["name"] for i in result["value"]["items"]] == names
+    assert result["value"]["total"] == len(names)  # the count of the filtered list
+
+
+def test_node_list_type_pages_the_filtered_list_and_counts_names_over_the_whole_group() -> None:
+    flame, h = make_batch_world()
+    h["comp"].name = FakeAttr("blur1")  # another type under the same name
+    args = {"target": BG1, "limit": 1, "type": "Blur"}
+    value = run_op(make_registry(), "node.list", args, flame)["value"]
+    assert value["total"] == 1 and value["items"][0]["sameNameCount"] == 2
+    assert run_op(make_registry(), "node.list", {**args, "offset": 1}, flame)["value"]["shown"] == 0
+
+
 def test_node_list_tolerates_a_node_whose_attribute_cannot_be_read() -> None:
     registry = make_registry()
     flame, h = make_batch_world()

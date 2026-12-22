@@ -97,6 +97,8 @@ _NEW = {
 
 declare("o_overwrite", "timeline.overwrite", {"sequence": _SEQ, "source": _CLIP, "at": 30})
 declare("o_overwrite_refused", "timeline.overwrite", {"sequence": _SEQ, "source": _CLIP, "at": 0})
+declare("o_duplicate_clip", "desktop.duplicate", {"target": _CLIP})
+declare("o_rename_clip", "desktop.rename", {"target": _CLIP, "name": "P34E_x"})
 declare("i_insert", "timeline.insert", {"sequence": _SEQ, "source": _CLIP, "at": 30})
 declare("i_insert_refused", "timeline.insert", {"sequence": _SEQ, "source": _CLIP, "at": 0})
 declare("k_cut", "timeline.cut", {"sequence": _SEQ, "at": 10, "track": 0})

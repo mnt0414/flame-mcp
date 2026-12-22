@@ -2,6 +2,37 @@
 
 All notable changes to flame-mcp are recorded here.
 
+## 0.5.1
+
+112 operations in 13 categories, as in 0.5.0. This release mostly corrects answers: `timeline.overwrite` and `timeline.insert` no longer report a clip that landed as asked as a partial failure, `desktop.move` no longer reports a copy as a move, and `render.batch` says why Flame refused a render.
+
+The bridge changed too. To update from 0.5.0, quit Flame, install the server again, run `scripts/install_bridge.sh`, and restart your MCP client (see [Update](https://github.com/mnt0414/flame-mcp#update) in the README).
+
+**Correction to the README:** it said that no operation except `eval.run` reads images. That was wrong. `render.still`, which has been there since 0.3.0, returns a small PNG to the assistant when it is called with `inline=true`, and your MCP client then sends that image to the AI service. The README now says so and explains how to turn `render.still` off.
+
+### Fixed
+
+- `timeline.overwrite` and `timeline.insert`: putting a clip that had been renamed no longer ends in `partial:` although it landed as asked. The put segment's `source_name` may now be the clip's name or the `source_name` of the clip's own media; `result.placement.clipSourceNames` lists the latter. Any other name is still `partial:`.
+- `timeline.overwrite` and `timeline.insert`: putting a clip whose frame rate differs from the sequence's no longer ends in `partial:`. Flame converts the length (195 frames at 59.94 fps are 78 at 23.976 fps), and the length is now compared after that conversion. Between 23.976, 24 and 25 fps the number of frames is expected to stay as it is (measured for a 23.976 fps clip in a 25 fps sequence). `result.placement` then has `clipLength` and `frameRates`.
+- `render.batch`: when Flame refuses the render because no Render / Write File node is on in the Render List, the error now quotes Flame's log line and the hint says what to do. Before, it only said "Render failed.".
+- `desktop.move`: when Flame copies a clip or sequence instead of moving it (the source stays in its old place), the call no longer reports a move. The source is listed in `result.copiedInstead`, and the call ends in `FLAME_API_ERROR` (`partial:` when others did move). The copy is not in the journal, so `journal.revert` leaves it; delete it with `desktop.delete` if you don't want it.
+
+### Changed
+
+- `desktop.reformat` accepts an odd `height` and passes it to Flame as it is. It was refused with `INVALID_ARGS`. An odd `width` is still refused, because Flame does not take one.
+- `desktop.arrange`: the description says how a long list behaves and suggests about 20 items per call. The limit (100 items) is unchanged.
+
+### Added
+
+- `render.still`: new argument `keep_proxy` (default true). `false`, which needs `inline=true`, deletes the PNG once it is attached to the answer. The full-size frame that Flame wrote stays.
+- `node.list`: new argument `type`, to list only the nodes of one type: a node's `type` or its Python class (for example `Clip` or `PyClipNode`).
+- `plan.run`: `result_detail` also accepts `brief`, which means the same as `summary`.
+- The server records how long each call to Flame waited and ran, in `~/Library/Application Support/flame-mcp/timing/`. A line holds the operation's name, the result code and the times, not the code or the project's contents. The files stay on your computer and are not deleted automatically.
+
+### Documentation
+
+- README: new section on updating; what `render.still` sends to the AI service; more of what can't be undone (segment connections, a deleted Batch group, a project save); where stills and the setups of deleted Batch groups are kept.
+
 ## 0.5.0
 
 112 operations in 13 categories (0.4.0 had 111). One operation is new: `plan.for_each`.

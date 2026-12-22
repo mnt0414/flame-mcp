@@ -11,6 +11,7 @@ result is judged by its exit code and by the output file -- never by what it pri
 from __future__ import annotations
 
 import importlib
+import logging
 import os
 import re
 import secrets
@@ -52,6 +53,7 @@ the original cannot reach ffmpeg's output pattern."""
 STILL_OP: Final[str] = "render.still"
 SOURCE_EXTENSIONS: Final[tuple[str, ...]] = ("tif", "tiff", "exr", "dpx", "png", "jpg", "jpeg")
 
+_logger = logging.getLogger(__name__)
 _PNG_SIGNATURE: Final[bytes] = b"\x89PNG\r\n\x1a\n"
 _STREAM = re.compile(r"Video: ([A-Za-z0-9_]+).*?\b(\d{2,6})x(\d{2,6})\b")
 
@@ -255,6 +257,42 @@ def make_proxy(
         width = shrunk
 
 
+def _in_stills(row: Any, root: Path) -> Path | None:
+    """The resolved path of an attachment row when it is a file inside the stills directory."""
+    if not isinstance(row, Mapping):
+        return None
+    path = Path(str(row.get("path"))).resolve()
+    return path if path.is_relative_to(root) and path.is_file() else None
+
+
+def discard_unkept(env: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Deletes the proxies `render.still` was asked not to keep, once they have been read, and
+    their run directory when nothing else is in it. Only a `PROXY_NAME` in the stills directory.
+    Returns the envelope with `result.proxy.kept` false when its PNG is gone, else unchanged."""
+    result = env.get("result")
+    if not isinstance(result, Mapping):
+        return env
+    rows = result.get("attachments")
+    proxy = result.get("proxy")
+    root = stills_root().resolve()
+    for row in rows if isinstance(rows, list) else []:
+        path = None
+        try:
+            path = _in_stills(row, root)
+            if path is None or row.get("keep") is not False or path.name != PROXY_NAME:
+                continue
+            path.unlink()
+            if not any(path.parent.iterdir()):
+                path.parent.rmdir()
+        except OSError as exc:
+            _logger.warning("the proxy or its directory could not be deleted: %s", exc)
+        if path is None or path.exists():
+            continue
+        if isinstance(proxy, Mapping) and proxy.get("path") == row.get("path"):
+            env = {**env, "result": {**result, "proxy": {**proxy, "kept": False}}}
+    return env
+
+
 def attachment_images(env: Mapping[str, Any]) -> list[tuple[bytes, str]]:
     """The PNG files `render.still` attached (`result.attachments`), read from the stills
     directory. Only an envelope of this op counts, and only a file inside the stills directory:
@@ -274,8 +312,8 @@ def attachment_images(env: Mapping[str, Any]) -> list[tuple[bytes, str]]:
         if not isinstance(row, Mapping) or row.get("mimeType") != PROXY_MIME:
             continue
         try:
-            path = Path(str(row.get("path"))).resolve()
-            if not path.is_relative_to(root) or not path.is_file():
+            path = _in_stills(row, root)
+            if path is None:
                 continue
             if path.stat().st_size > MAX_IMAGE_BYTES:
                 continue

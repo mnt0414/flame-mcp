@@ -80,16 +80,21 @@ _PUT_RESULT = (
     "`layout` ([type, recordIn, recordOut, sourceName] of the segments around `at`, "
     "layoutWindowed when only part is listed) on the target track, startFrame {before, after, "
     "changed}, placed (the position of the media segment now at `at`, with a 'segment' selector "
-    "for the next edit), placement {expectedName, foundName, nameChecked, expectedLength, "
-    "foundLength}, changed, returned, warnings. After the put the track is read back: a media "
-    "segment must start at `at`, carry the clip's name as source_name and be as long as the "
-    "clip's used range (the marked range, else the whole clip); a segment whose source_name is "
-    "empty, or put from a clip whose name could not be read, is judged by its start and length "
-    "only (placement.nameChecked false, and degraded says so); when the sequence changed but not "
-    "that way "
-    "the call is FLAME_API_ERROR with a message starting `partial:` (the change stays, "
-    "result.after shows it, journal.revert puts the sequence back). If the length of the clip "
-    "cannot be read it is not compared and a warning says so."
+    "for the next edit), placement {expectedName, foundName, nameChecked, clipSourceNames, "
+    "expectedLength, foundLength, and clipLength and frameRates {clip, sequence} when the two "
+    "frame rates differ}, changed, returned, warnings. After the put the track is read "
+    "back: a media segment must start at `at`, carry as source_name the clip's name or the "
+    "source_name of the clip's own media (placement.clipSourceNames: a renamed clip keeps "
+    "it), and be as long as the clip's used range (the marked range, else the whole clip), "
+    "converted to the sequence's frame rate when the clip has another one (one frame off the "
+    "converted length is ok with a warning; between 23.976, 24 and 25 fps the number of frames is "
+    "expected to stay, as measured for 23.976 in 25 fps); a "
+    "segment whose source_name is empty, or put from a clip whose name could not be read, is "
+    "judged by its start and length only (placement.nameChecked false, and degraded says so); "
+    "when the sequence changed but not that way the call is FLAME_API_ERROR with a message "
+    "starting `partial:` (the change stays, result.after shows it, journal.revert puts the "
+    "sequence back). If the length of the clip cannot be read it is not compared and a warning "
+    "says so."
 )
 
 _OVERWRITE_DESCRIPTION = (
@@ -339,6 +344,7 @@ PUT_REQUIRES = (
     "PySegment.source_name",
     "PySegment.record_in",
     "PySegment.record_out",
+    "PyClip.frame_rate",
     "PyClip.in_mark",
     "PyClip.out_mark",
     "PyClip.duration",

@@ -653,6 +653,19 @@ def _dm_move_objects(dest, rows, objs):
     return done
 
 
+def _dm_left_in_place(move):
+    # a "moved" source whose old uid still finds it in its old parent, with the new entry under
+    # another uid: Flame made a copy and left the source (a move that kept the uid is not this)
+    if move['to'].get('uid') == move['from']['uid']:
+        return False
+    obj = _dc_find_by_uid(move['from']['uid'])
+    if obj is None:
+        return False
+    old_parent = (move['from'].get('parent') or {}).get('uid')
+    parent = _try(lambda: obj.parent)
+    return bool(old_parent) and parent is not None and _dm_uid(parent) == old_parent
+
+
 def _dm_display_after(out, shown_before, moves):
     # The Timeline may show another sequence after a move (observed; no rule is known for when).
     # What was shown before is read again and put back: the moved sequence that was shown is
@@ -682,6 +695,7 @@ def _dm_move(dest, sources, expected):
         'returned': 0,
         'moved': [],
         'notMoved': [],
+        'copiedInstead': [],
         'partial': False,
         'destinationEntriesBefore': _dc_names(_dm_media_children(dest)),
         'destinationEntriesAfter': None,
@@ -701,12 +715,15 @@ def _dm_move(dest, sources, expected):
     shown_before = _tl_shown()
     done = _dm_move_objects(dest, snapshot['sources'], sources)
     out['returned'] = done['returned']
-    out['moved'] = done['moved']
+    left = [_dm_left_in_place(m) for m in done['moved']]
+    copied = [m for m, x in zip(done['moved'], left) if x]
+    out['moved'] = [m for m, x in zip(done['moved'], left) if not x]
+    out['copiedInstead'] = [{'from': m['from'], 'copy': m['to']} for m in copied]
     out['notMoved'] = done['notMoved']
     out['destinationEntriesAfter'] = done['after']
     display_error = None
     try:
-        _dm_display_after(out, shown_before, done['moved'])
+        _dm_display_after(out, shown_before, out['moved'])
     except BaseException as exc:
         display_error = type(exc).__name__ + ': ' + str(exc)
         out['warnings'].append('reading what the Timeline shows after the move failed')
@@ -735,7 +752,7 @@ def _dm_move(dest, sources, expected):
             str(len(by_position)) + ' moved thing(s) were matched with their source by position: '
             'neither the answer nor the name found them'
         )
-    gone = [_dc_find_by_uid(m['from']['uid']) is None for m in done['moved']]
+    gone = [_dc_find_by_uid(m['from']['uid']) is None for m in out['moved']]
     if not all(gone):
         out['warnings'].append(
             'a source is still found by its old uid after the move (Flame did not change it)'
@@ -748,12 +765,23 @@ def _dm_move(dest, sources, expected):
         )
         out['errorCode'] = 'SILENT_NOOP'
         return out
-    out['partial'] = len(done['notMoved']) > 0
+    copied_note = (
+        'Flame copied instead of moving (copiedInstead: the source is still in its old place; '
+        'the copy is not recorded, so journal.revert leaves it -- delete it with desktop.delete '
+        'if it is not wanted): ' + repr([c['from']['name'] for c in copied])
+        if copied else ''
+    )
+    if not out['moved'] and not done['notMoved']:
+        out['error'] = copied_note
+        out['errorCode'] = 'FLAME_API_ERROR'
+        return out
+    out['partial'] = len(done['notMoved']) > 0 or len(copied) > 0
     if out['partial']:
         out['error'] = (
-            'partial: ' + str(len(done['moved'])) + ' of ' + str(len(sources)) + ' source(s) '
+            'partial: ' + str(len(out['moved'])) + ' of ' + str(len(sources)) + ' source(s) '
             'reached the destination; not moved (notMoved): '
             + repr([r['from']['name'] for r in done['notMoved']])
+            + ('; ' + copied_note if copied_note else '')
             + (
                 '; gone from their old place and not matched with a new entry of the destination '
                 '(not recorded, so journal.revert cannot put them back): '
@@ -762,7 +790,7 @@ def _dm_move(dest, sources, expected):
             )
             + (
                 '. What moved is in result.moved and journal.revert puts it back'
-                if done['moved'] else ''
+                if out['moved'] else ''
             )
         )
         out['errorCode'] = 'FLAME_API_ERROR'

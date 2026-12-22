@@ -917,6 +917,13 @@ def test_an_explicit_choice_beats_auto(rig: Rig) -> None:
     assert small["result"]["detail"] == "summary"
 
 
+def test_result_detail_brief_is_another_word_for_summary(rig: Rig) -> None:
+    env = run_plan(rig, three_writes(), result_detail="brief")
+    assert env["ok"] is True, env
+    assert env["result"]["detail"] == "summary"
+    assert [set(s) for s in env["result"]["steps"]] == [SUMMARY_STEP_KEYS] * 3
+
+
 def test_an_unknown_result_detail_is_refused_before_anything_runs(rig: Rig) -> None:
     env = run_plan(rig, three_writes(), result_detail="terse")
     assert env["ok"] is False and env["errorCode"] == "INVALID_ARGS"

@@ -20,9 +20,10 @@ flame-mcp はプロジェクトの整理や、日常的に決まった手順で�
 | 動作 | 例 |
 | --- | --- |
 | 読み取り | ライブラリ・reel・クリップ・シーケンスの一覧、セグメント(映像と音声)・Batch のノードとその属性の読み取り、2 つのシーケンスの比較 |
-| 整理 | reel・クリップ・シーケンスの作成・複製・移動・改名、クリップとシーケンスの削除 |
+| 整理 | 素材の取り込み、reel・クリップ・シーケンスの作成・複製・移動・並べ替え・改名、クリップの reformat、Record TC の読み書き、クリップ・シーケンス・Batch group の削除、プロジェクトの保存 |
 | 編集 | セグメントの trim・slip・replace・削除(詰める／詰めない)、cut・insert・overwrite、映像トラックの移動、シーケンスの短縮、セグメント接続の読み書き、Timeline FX の追加と設定 |
-| Batch | ノードの作成・接続・設定、setup の保存と読み込み、前に保存した setup との比較（手で変えた値を見つける）、render |
+| Batch | ノードの作成・接続・設定、setup の保存と読み込み、Action の中のノードの読み取りと編集、前に保存した setup との比較（手で変えた値を見つける）、render |
+| 書き出し | クリップやシーケンスを export preset で書き出す、1 フレームを確認用の小さな PNG にする |
 | まとめて実行 | 複数の op を 1 つの手順として実行する (`plan.run`)。ある手順の結果 (たとえば見つけた uid) を、あとの手順で使えます |
 | 繰り返し | 同じ手順を一覧の項目ごとに実行する (`plan.for_each`)。書き込みを含む繰り返しは、先に一覧を見せ、承認を受けてから実行します。`journal.revert` 1 回で全体を元に戻せます |
 
@@ -45,6 +46,7 @@ op の一覧は [docs/ops.md](docs/ops.md) を参照してください。
 | Flame | 2025.2.4、2026.2.3 |
 | Python | 3.11 以上 (サーバー側) |
 | MCP クライアント | ローカルの stdio サーバーを実行できるもの。Claude Code で動作確認済みです。 |
+| ffmpeg | 1 フレームを小さな PNG にする `render.still` だけで使います ([設定](#設定) の `FLAME_MCP_FFMPEG` を参照) |
 
 flame-mcp が Flame に送信するのは ASCII の文字だけです。アシスタントに使わせる名前やファイルパスには、ASCII の文字を使ってください。アシスタントにはどの言語でも頼めます。
 
@@ -83,6 +85,14 @@ Claude Code の場合は、次のコマンドを実行してください。
 ```bash
 claude mcp add flame -- /path/to/flame-mcp/scripts/flame_mcp_server.sh
 ```
+
+トークンの使用量を減らしたい場合は、代わりに次のコマンドで、応答を小さくする設定を付けて登録します。
+
+```bash
+claude mcp add flame -e FLAME_MCP_RESPONSE=compact -- /path/to/flame-mcp/scripts/flame_mcp_server.sh
+```
+
+アシスタントに届く値は同じで、無くても困らない部分だけを省きます ([応答を小さくする](#応答を小さくする))。この設定を確かめたクライアントは Claude Code だけです。あとで切り替えるときは、`claude mcp remove flame` を実行してから登録し直してください。
 
 <details>
 <summary>JSON で設定する場合</summary>
@@ -123,6 +133,19 @@ Flame を起動してプロジェクトを開き、変更を伴わない簡単�
 
 「良くして」のような抽象的な頼み方よりも、対象・操作・結果の確認方法がはっきりした頼み方のほうが、うまくいくことが多くあります。
 
+### 更新
+
+Flame を終了し、`flame-mcp` のフォルダで次のコマンドを実行します。
+
+```bash
+git pull
+.venv/bin/pip install -e .
+scripts/install_bridge.sh
+scripts/doctor.sh
+```
+
+そのあと、新しいサーバーが起動するように、MCP クライアントを再起動してください。バージョンごとの変更点は [CHANGELOG.md](CHANGELOG.md) (英語) に書いてあります。
+
 ### アンインストール
 
 Flame を終了してから、次を実行します。
@@ -155,8 +178,9 @@ flame-mcp 自体はインターネットに何も送信しません。利用状�
 - ファイルパス (ユーザー名が含まれることがあります)
 - タイムコードなどのメタデータ
 - Flame のログの行
+- 画像 (アシスタントが `render.still` を `inline=true` で呼んだとき)。クリップの 1 フレーム、またはディスク上の画像ファイルを小さな PNG にしたものです
 
-flame-mcp の op に、画像を読み取るものはありません (`eval.run` を除く)。`eval.run` を有効にすると、画像を含む全てのファイルを読み込めるようになります。
+`inline=true` を付けない `render.still` は、作ったファイルのパスだけを返します。画像を返す op は、ほかには `eval.run` だけです。`eval.run` を有効にすると、画像を含む全てのファイルを読み込めるようになります。アシスタントに `render.still` を使わせたくないときは、[読み取り専用モード](#読み取り専用モード) を使うか、`FLAME_MCP_ALLOW_CATEGORIES` に `render` を入れないでください。
 
 ローカルで動くモデルを使うクライアントであれば、会話の内容を外部に送信せずに使えます。ただし、クライアントがほかの情報を送信するかどうかは、クライアントとその設定に依存します。
 
@@ -193,8 +217,11 @@ flame-mcp がディスクに作成するファイルは、Flame を起動した�
 | --- | --- | --- |
 | アシスタントが行った変更の記録 | `~/Library/Application Support/flame-mcp/journal/` | 30 日 |
 | 取り消し用に保存した Batch の setup ファイル | `journal/checkpoints/` | 自動では削除しません |
+| アシスタントが削除した Batch group の setup | `journal/setups/batch_delete/` | 自動では削除しません |
+| `render.still` が作ったフレームと PNG | `~/Library/Application Support/flame-mcp/stills/` | 自動では削除しません (`keep_proxy=false` を付けると、PNG は返したあとに削除します) |
 | アシスタントがクリップやシーケンスを削除・編集する前に作成した、取り消し用の複製 | 各プロジェクトの `flame_mcp_checkpoints` ライブラリ | `journal.purge_checkpoints` で削除するまで |
 | op の結果のうち、大きすぎてアシスタントに直接返せなかったもの (約 60 KB を超えたもの。アシスタントには保存先だけを返します) | `~/Library/Application Support/flame-mcp/spill/` | 7 日 (サーバーの起動時に、7 日より古いものを削除します) |
+| Flame への呼び出しごとの待ち時間と実行時間 (op の名前と時間だけで、コードは含みません) | `~/Library/Application Support/flame-mcp/timing/` | 自動では削除しません |
 | ブリッジのログ | `~/Library/Application Support/flame-mcp/logs/` | 最大 4 ファイル (1 ファイルが 2 MB に達すると新しいファイルに切り替え、古いものから削除します) |
 
 ## 元に戻す
@@ -210,6 +237,9 @@ flame-mcp がディスクに作成するファイルは、Flame を起動した�
 
 - render、`render.export`、`render.still` が書き出したファイル、render が作成したクリップ、`render.clip` でレンダーした Timeline FX
 - 保存した setup ファイル
+- プロジェクトの保存 (`project.save`)
+- セグメント接続の作成・解除・同期
+- Batch group の削除。削除の前に setup を保存するので、ノードと配線は新しい group に読み込めますが、shelf reel と iteration は戻せません
 - 作成した shelf reel と Batch の iteration
 - `journal.purge_checkpoints` で削除した取り消し用の複製
 - 取り消し用の setup ファイルに含まれない変更 (別の Batch group や Desktop など)
@@ -354,7 +384,7 @@ GitHub の Issues で報告してください。次の情報があると、原�
   - transition
   - キーフレームの編集
   - Save Desktop (Desktop の複製をライブラリに保存する操作)。プロジェクトの保存は `project.save` でできます
-  - folder の削除と、中身のある reel の削除 (空の Desktop の reel は削除できます)
+  - folder の削除と、中身のある reel の削除 (Desktop や Batch group の空の reel は削除できます)
   - Linux
 - `render.export` は、空のディレクトリにだけ書き出し、既存のファイルを上書きしません。書き出しのたびに新しいディレクトリを用意してください。
 - `render.export` と `render.still` は元に戻せません。書き出したファイルはディスクに残ります。`render.still` の PNG は確認用の小さな画像で、納品用ではありません。

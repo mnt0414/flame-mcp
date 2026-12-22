@@ -145,6 +145,7 @@ async def stage_o(ctx: Ctx) -> None:
         await revert_restores(session, ctx, "o4", env, case, fp0)
         await overwrite_past_the_end(session, ctx, case)
         await overwrite_twice(session, ctx, case)
+        await overwrite_renamed_clip(session, ctx, case)
         await overwrite_refusals(session, ctx, case)
 
 
@@ -187,6 +188,30 @@ async def overwrite_twice(session: Any, ctx: Ctx, case: dict[str, Any]) -> None:
         errorCode=again.get("errorCode"),
         changed=_result_of(again).get("changed"),
         layoutUnchanged=unchanged,
+    )
+
+
+async def overwrite_renamed_clip(session: Any, ctx: Ctx, case: dict[str, Any]) -> None:
+    """A copy of the clip under another name: the put segment keeps the name of the media."""
+    made = await run_call(session, ctx, "o_duplicate_clip", {"target": clip12(ctx)})
+    copy = ((_result_of(made).get("duplicate") or {}).get("selector")) or {}
+    name = f"{ctx.ids['prefix']}_{ctx.ts}_renamed"
+    renamed = await run_call(session, ctx, "o_rename_clip", {"target": copy, "name": name})
+    args = {"sequence": sel(case["wt"]), "source": copy, "at": 30}
+    env = await run_call(session, ctx, "o_overwrite", args)
+    placement = _result_of(env).get("placement") or {}
+    rec(
+        ctx,
+        "o8_a_renamed_clip_lands_and_the_call_is_ok",
+        made.get("ok") is True
+        and renamed.get("ok") is True
+        and env.get("ok") is True
+        and placement.get("expectedName") == name
+        and placement.get("foundName") in [name, *(placement.get("clipSourceNames") or [])],
+        error=env.get("error"),
+        placement=placement,
+        # the case the op was fixed for: false means that Flame gave the segment the new name
+        media_name_kept=placement.get("foundName") != name,
     )
 
 

@@ -1143,6 +1143,8 @@ class PyClip(PySequence):
             raise RuntimeError(f"Invalid resize_mode {resize_mode!r}")
         if (width and not 24 <= width <= 16384) or (height and not 24 <= height <= 16384):
             raise RuntimeError("width and height must be 24 to 16384")
+        if width % 2:
+            raise RuntimeError("Width should be even and between 24 and 16384.")
         if bit_depth not in (0, 8, 10, 12, 16, 32):
             raise RuntimeError(f"Invalid bit_depth {bit_depth!r}")
         if scan_mode not in ("", "F1", "F2", "P"):

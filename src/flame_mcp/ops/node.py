@@ -32,6 +32,21 @@ CATEGORY = Category(
 def _list_to_python(args: Mapping[str, Any]) -> str:
     limit = args["limit"]
     offset = args["offset"]
+    wanted = args.get("type")
+    only_type = (
+        []
+        if wanted is None
+        else [
+            "def _is_wanted_type(_n):",
+            "    _names = [type(_n).__name__]",
+            "    try:",
+            "        _names.append(str(_v(_n.type)))",
+            "    except BaseException:",
+            "        pass",
+            f"    return {wanted.lower()!r} in [_t.lower() for _t in _names]",
+            "_nodes = [_n for _n in _nodes if _is_wanted_type(_n)]",
+        ]
+    )
     return build_source(
         selectors.resolve_code(args["target"], "target"),
         "\n".join(
@@ -54,6 +69,7 @@ def _list_to_python(args: Mapping[str, Any]) -> str:
                 "    }",
                 "_nodes = list(target.nodes)",
                 "_counts = _name_counts([_v(_n.name) for _n in _nodes])",
+                *only_type,
                 f"_limit = {limit!r}",
                 f"_offset = {offset!r}",
                 "_total = len(_nodes)",
@@ -191,6 +207,15 @@ def register(registry: Registry) -> None:
                     type="selector",
                     description="A 'batch' selector for the group.",
                     required=True,
+                ),
+                OperationParam(
+                    name="type",
+                    type="string",
+                    description="Only the nodes of this type: the `type` or the pyType of a row "
+                    "(e.g. 'Clip' or 'PyClipNode'), upper and lower case alike. total is then the "
+                    "count of these nodes; sameNameCount still counts the whole group.",
+                    required=False,
+                    non_empty=True,
                 ),
                 limit_param(),
                 offset_param(),

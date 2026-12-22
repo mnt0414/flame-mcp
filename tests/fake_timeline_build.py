@@ -33,6 +33,7 @@ from fake_segment_edit import clip_media, new_effect, put_into
 
 LOCKED = "Clip is locked."
 EMPTY_SOURCE_NAME = False  # a test sets True: the put segment then has source_name ''
+SOURCE_NAME_FROM_MEDIA = False  # a test sets True: source_name of the clip's media, not its name
 BIT_DEPTHS = (8, 10, 12, 16, 32)
 PROJECT_BIT_DEPTH = 10
 
@@ -69,16 +70,44 @@ def _used_range(clip: PyClip) -> tuple[int, int, int, int]:
     return first, end, first - start, start + length - 1 - end
 
 
-def _segment_for(clip: PyClip, at: int) -> PySegment:
+def _source_name(clip: PyClip) -> str:
+    if EMPTY_SOURCE_NAME:
+        return ""
+    if SOURCE_NAME_FROM_MEDIA:
+        raw = clip.versions[0].tracks[0].segments[0].source_name
+        return str(raw.get_value() if isinstance(raw, FakeAttr) else raw)
+    return str(clip.name.get_value())
+
+
+def _rate_text(obj: Any) -> str:
+    raw = obj.frame_rate
+    return str(raw.get_value() if isinstance(raw, FakeAttr) else raw)
+
+
+def _record_length(seq: PySequence, clip: PyClip, frames: int) -> int:
+    """The frames of `clip` in the frame rate of `seq` (Flame 2025.2.4, ten puts of one job: 195
+    frames of 59.94 fps landed as 78 in 23.976 fps, each the nearest whole number). 23.976 fps
+    in 25 fps keeps the frames (p114_probe: 72 stayed 72, 2025.2.4 and 2026.2.3); the other pairs
+    of 23.976, 24 and 25 are assumed to."""
+    try:
+        clip_rate, seq_rate = (float(_rate_text(x).split()[0]) for x in (clip, seq))
+    except (IndexError, ValueError):
+        return frames
+    if all(23.9 < rate < 25.1 for rate in (clip_rate, seq_rate)):
+        return frames
+    return int(frames * seq_rate / clip_rate + 0.5)
+
+
+def _segment_for(clip: PyClip, at: int, length: int) -> PySegment:
     first, last, head, tail = _used_range(clip)
     return PySegment(
         name=str(clip.name.get_value()),
-        source_name="" if EMPTY_SOURCE_NAME else str(clip.name.get_value()),
+        source_name=_source_name(clip),
         record_in=at,
-        record_out=at + (last - first),
+        record_out=at + length - 1,
         source_in=first,
         source_out=last,
-        record_duration=last - first + 1,
+        record_duration=length,
         head=head,
         tail=tail,
         source_bit_depth=getattr(clip, "bit_depth", None),
@@ -224,7 +253,7 @@ def seq_put(seq: PySequence, clip: PyClip, time: Any, track: PyTrack, *, insert:
         _put_track_copy(seq, clip, at, track)
         return True
     first, last, _head, _tail = _used_range(clip)
-    length = last - first + 1
+    length = _record_length(seq, clip, last - first + 1)
     was_empty = not _has_media(seq)
     base = _start_of(seq)
     in_mark = _mark(clip, "in_mark")
@@ -244,7 +273,7 @@ def seq_put(seq: PySequence, clip: PyClip, time: Any, track: PyTrack, *, insert:
             for s in segs
             if not (s.record_in.frame >= at and s.record_out.frame <= at + length - 1)
         ]
-    made = _segment_for(clip, at)
+    made = _segment_for(clip, at, length)
     seq_depth = getattr(seq, "bit_depth", None)
     if (
         made.source_bit_depth is not None

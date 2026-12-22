@@ -20,9 +20,10 @@ flame-mcp works best for organizing projects and for routine tasks that follow f
 | Action | Examples |
 | --- | --- |
 | Read | List libraries, reels, clips, and sequences. Read segments (video and audio), Batch nodes, and their attributes. Compare two sequences. |
-| Organize | Create, duplicate, move, and rename reels, clips, and sequences. Delete clips and sequences. |
+| Organize | Import media. Create, duplicate, move, reorder, and rename reels, clips, and sequences. Reformat clips. Read and set the Record TC. Delete clips, sequences, and Batch groups. Save the project. |
 | Edit | Trim, slip, replace, and delete segments (closing the gap or leaving it). Cut, insert, and overwrite. Move video tracks. Shorten a sequence. Read and set segment connections. Add and set up Timeline FX. |
-| Batch | Create, connect, and set up nodes. Save and load setups. Compare a setup with one saved earlier to find values changed by hand. Render. |
+| Batch | Create, connect, and set up nodes. Save and load setups. Read and edit nodes inside Action. Compare a setup with one saved earlier to find values changed by hand. Render. |
+| Output | Export a clip or a sequence with an export preset. Make a small PNG of one frame to check it. |
 | Multi-step plans | Run several operations as one procedure (`plan.run`). A step can use a value from an earlier step, such as a uid that an earlier step found. |
 | Loops | Run the same steps for each item of a list (`plan.for_each`). A loop that writes shows you its list first and runs only after you approve it, and one `journal.revert` puts the whole loop back. |
 
@@ -45,6 +46,7 @@ For the full list of operations, see [docs/ops.md](docs/ops.md).
 | Flame | 2025.2.4, 2026.2.3 |
 | Python | 3.11 or later (for the server) |
 | MCP client | A client that can run a local stdio server. Tested with Claude Code. |
+| ffmpeg | Only for `render.still`, which makes a small PNG of one frame (see `FLAME_MCP_FFMPEG` in [Configuration](#configuration)) |
 
 flame-mcp sends only ASCII characters to Flame. Use ASCII characters in the names and file paths that you ask the assistant to use. You can ask the assistant in any language.
 
@@ -83,6 +85,14 @@ For Claude Code, run this command:
 ```bash
 claude mcp add flame -- /path/to/flame-mcp/scripts/flame_mcp_server.sh
 ```
+
+To use fewer tokens, register it with smaller responses instead:
+
+```bash
+claude mcp add flame -e FLAME_MCP_RESPONSE=compact -- /path/to/flame-mcp/scripts/flame_mcp_server.sh
+```
+
+The values that the assistant gets are the same; only what it can do without is left out (see [Smaller responses](#smaller-responses)). This form has been tested only with Claude Code. To switch later, run `claude mcp remove flame` and register the server again.
 
 <details>
 <summary>Set it up with JSON</summary>
@@ -123,6 +133,19 @@ Start with requests that only read. Then try a change whose result you can check
 
 Requests that name the target, the action, and how to check the result usually work better than vague requests such as "make it better."
 
+### Update
+
+Quit Flame, then run these commands in the `flame-mcp` folder:
+
+```bash
+git pull
+.venv/bin/pip install -e .
+scripts/install_bridge.sh
+scripts/doctor.sh
+```
+
+Then restart your MCP client, so that it starts the new server. [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
+
 ### Uninstall
 
 Quit Flame, then run these commands:
@@ -155,8 +178,9 @@ What the assistant receives from flame-mcp becomes part of the conversation, and
 - File paths (they can include your user name)
 - Metadata such as timecode
 - Lines from Flame's logs
+- Images, when the assistant calls `render.still` with `inline=true`: a small PNG of one frame of a clip, or of an image file on disk
 
-No flame-mcp operation reads images, except `eval.run`. When `eval.run` is turned on, any file, including images, can be read.
+`render.still` without `inline=true` returns only the paths of the files that it made. No other operation returns images, except `eval.run`: when it is turned on, any file, including images, can be read. To keep the assistant from using `render.still`, use [read-only mode](#read-only-mode), or leave `render` out of `FLAME_MCP_ALLOW_CATEGORIES`.
 
 If your client uses a model that runs on your computer, the conversation can stay on your computer. Whether the client sends anything else depends on the client and its settings.
 
@@ -193,8 +217,11 @@ flame-mcp creates its files on disk so that only the user who started Flame can 
 | --- | --- | --- |
 | Records of the changes that the assistant made | `~/Library/Application Support/flame-mcp/journal/` | 30 days |
 | Batch setup files saved for undo | `journal/checkpoints/` | Not deleted automatically |
+| The setup of each Batch group that the assistant deleted | `journal/setups/batch_delete/` | Not deleted automatically |
+| Frames and PNG files that `render.still` made | `~/Library/Application Support/flame-mcp/stills/` | Not deleted automatically (with `keep_proxy=false`, the PNG is deleted once it is returned) |
 | Copies saved for undo, made before the assistant deletes or edits a clip or sequence | The `flame_mcp_checkpoints` library in each project | Until they are deleted with `journal.purge_checkpoints` |
 | Operation results too large to return to the assistant directly (over about 60 KB; the assistant receives only the location of the file) | `~/Library/Application Support/flame-mcp/spill/` | 7 days (when the server starts, it deletes files older than 7 days) |
+| How long each call to Flame waited and ran (operation name and times only, not the code) | `~/Library/Application Support/flame-mcp/timing/` | Not deleted automatically |
 | Bridge logs | `~/Library/Application Support/flame-mcp/logs/` | Up to 4 files (when a file reaches 2 MB, the bridge starts a new file and deletes the oldest one) |
 
 ## Undo
@@ -210,6 +237,9 @@ The following can't be undone. The description of each operation in [docs/ops.md
 
 - Files written by a render, by `render.export` or by `render.still`, the clips that the render created, and the Timeline FX that `render.clip` rendered
 - Saved setup files
+- A project save (`project.save`)
+- Creating, removing, and syncing segment connections
+- Deleting a Batch group. Its setup is saved before the group is deleted, so the nodes and their wiring can be loaded into a new group, but the shelf reels and iterations can't be brought back
 - Shelf reels and Batch iterations that were created
 - Copies saved for undo that were deleted with `journal.purge_checkpoints`
 - Changes that the setup file saved for undo doesn't cover (for example, another Batch group or the Desktop)
@@ -354,7 +384,7 @@ Report security vulnerabilities as described in [SECURITY.md](.github/SECURITY.m
   - transitions
   - editing keyframes
   - Save Desktop (putting a copy of the Desktop into a library). To save the project, use `project.save`
-  - deleting folders, and deleting reels that hold anything (an empty Desktop reel can be deleted)
+  - deleting folders, and deleting reels that hold anything (an empty reel on the Desktop or in a Batch group can be deleted)
   - Linux
 - `render.export` writes only into an empty directory and never overwrites. Use a new directory for each export.
 - `render.export` and `render.still` can't be undone. The files that they write stay on disk. The PNG of `render.still` is a small image for checking, not a deliverable.

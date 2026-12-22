@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from fake_media_tree import (
+    FakeAttr,
     PyAudioChannel,
     PyAudioTrack,
     PyClip,
@@ -27,6 +29,7 @@ from fake_media_tree import (
 from flame_mcp import opschema
 from flame_mcp.journal import Index
 from flame_mcp.policy import Policy
+from flame_mcp.timeline_build_prelude import BUILD_HELPER
 from journal_test_helpers import Rig
 from p33_helpers import add_media_clip, clip_sel, untouched_world
 from timeline_p32a_helpers import (
@@ -265,6 +268,184 @@ def test_a_put_whose_clip_name_could_not_be_read_does_not_count_the_name_as_chec
     assert placement is not None, env
     assert placement["expectedName"] is None and placement["foundName"] == "len12"
     assert placement["nameChecked"] is False
+
+
+@pytest.mark.parametrize("op", [OVERWRITE, INSERT])
+def test_a_put_of_a_renamed_clip_is_ok_when_the_segment_has_the_clips_own_source_name(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    monkeypatch.setattr("fake_timeline_build.SOURCE_NAME_FROM_MEDIA", True)
+    rig.handles["c12"].name.set_value("CUT_01_len12")
+    env = put(rig, op, S2, 30)
+    assert env["ok"] is True, env
+    placement = env["result"]["placement"]
+    assert placement["expectedName"] == "CUT_01_len12" and placement["foundName"] == "len12"
+    assert placement["clipSourceNames"] == ["len12"] and placement["nameChecked"] is True
+
+
+@pytest.mark.parametrize("op", [OVERWRITE, INSERT])
+@pytest.mark.parametrize(
+    ("rate", "frames", "landed"),
+    [
+        ("59.94 fps NDF", 195, 78),  # the lengths a job on Flame 2025.2.4 recorded
+        ("59.94 fps NDF", 131, 52),
+        ("59.94 fps NDF", 208, 83),
+        ("59.94 fps NDF", 69, 28),
+        ("29.97 fps NDF", 77, 62),
+        ("29.97 fps NDF", 47, 38),
+        ("24 fps", 72, 72),
+        ("25 fps", 72, 72),
+    ],
+)
+def test_a_put_of_a_clip_of_another_frame_rate_is_judged_by_the_converted_length(
+    rig: Rig, op: str, rate: str, frames: int, landed: int
+) -> None:
+    clip = add_media_clip(rig, "fast", start=0, length=frames)
+    clip.frame_rate = rate
+    rig.handles["c12"] = clip
+    env = put(rig, op, S2, 30)
+    assert env["ok"] is True, env
+    placement = env["result"]["placement"]
+    assert placement["foundLength"] == landed and placement["expectedLength"] == landed
+    assert placement["clipLength"] == frames
+    assert placement["frameRates"] == {"clip": rate, "sequence": "23.976 fps"}
+
+
+def land_with(monkeypatch: pytest.MonkeyPatch, frames: int) -> None:
+    """The put segment is made `frames` long, whatever the clip brings."""
+    original = PySequence.overwrite
+
+    def resized(self: PySequence, clip: PyClip, time: PyTime, track: PyTrack) -> Any:
+        out = original(self, clip, time, track)
+        for seg in track.segments:
+            if seg.record_in.frame == time.frame:
+                seg.record_out = PyTime(time.frame + frames - 1, self.frame_rate)
+        return out
+
+    monkeypatch.setattr(PySequence, "overwrite", resized)
+
+
+@pytest.mark.parametrize(
+    ("rate", "frames", "landed", "verdict"),
+    [
+        ("59.94 fps NDF", 195, 78, "ok"),
+        ("59.94 fps NDF", 195, 79, "warning"),
+        ("59.94 fps NDF", 195, 77, "warning"),
+        ("59.94 fps NDF", 195, 80, "partial"),
+        ("59.94 fps NDF", 195, 195, "partial"),  # not converted at all
+        ("59.94 fps NDF", 131, 52, "ok"),  # 52.4
+        ("59.94 fps NDF", 131, 53, "warning"),
+        ("59.94 fps NDF", 131, 51, "partial"),
+        ("59.94 fps NDF", 131, 54, "partial"),
+        ("59.94 fps NDF", 1, 1, "ok"),  # 0.4: a segment is never shorter than one frame
+        ("24 fps", 2000, 2000, "ok"),  # the frames are expected to stay
+        ("24 fps", 2000, 1998, "warning"),  # converted all the same: not measured, not refused
+        ("24 fps", 2000, 2004, "partial"),
+        ("25 fps", 75, 75, "ok"),
+        ("25 fps", 75, 72, "warning"),
+        ("25 fps", 75, 74, "partial"),
+        ("25 fps", 75, 70, "partial"),
+        ("23.976 fps NDF", 12, 12, "ok"),
+        ("23.976 fps NDF", 12, 13, "partial"),
+    ],
+)
+def test_the_length_of_a_put_of_another_frame_rate(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, rate: str, frames: int, landed: int, verdict: str
+) -> None:
+    clip = add_media_clip(rig, "fast", start=0, length=frames)
+    clip.frame_rate = rate
+    rig.handles["c12"] = clip
+    land_with(monkeypatch, landed)
+    env = put(rig, OVERWRITE, S2, 30)
+    if verdict == "partial":
+        assert env["ok"] is False and env["error"].startswith("partial:"), env
+        assert f"{landed} frame(s) long" in env["error"]
+        return
+    assert env["ok"] is True, env
+    assert bool(env["result"]["warnings"]) is (verdict == "warning")
+    assert ("frameRates" in env["result"]["placement"]) is (not rate.startswith("23.976"))
+
+
+@pytest.mark.parametrize(
+    ("clip_rate", "seq_rate", "frames", "landed", "verdict"),
+    [
+        ("23.976 fps", "25 fps", 72, 72, "ok"),  # p114_probe, whole and marked ranges
+        ("23.976 fps", "25 fps", 33, 33, "ok"),
+        ("23.976 fps", "25 fps", 19, 19, "ok"),
+        ("24 fps", "25 fps", 72, 72, "ok"),
+        ("25 fps", "24 fps", 72, 72, "ok"),
+        ("23.976 fps", "25 fps", 72, 75, "warning"),
+        ("23.976 fps", "25 fps", 72, 73, "partial"),
+        ("29.97 fps NDF", "30 fps", 2000, 2002, "ok"),  # not measured: both lengths are taken
+        ("29.97 fps NDF", "30 fps", 2000, 2000, "warning"),
+        ("60 fps", "59.94 fps NDF", 2000, 1998, "ok"),
+        ("60 fps", "59.94 fps NDF", 2000, 2000, "warning"),
+        ("29.97 fps NDF", "30 fps", 2000, 2010, "partial"),
+        ("23.976 fps", "29.97 fps NDF", 19, 23, "warning"),  # p114_probe: marks round twice
+        ("23.976 fps", "60 fps", 33, 82, "warning"),
+        ("23.976 fps", "29.97 fps NDF", 72, 72, "partial"),
+    ],
+)
+def test_the_length_that_is_expected_between_two_frame_rates(
+    clip_rate: str, seq_rate: str, frames: int, landed: int, verdict: str
+) -> None:
+    space: dict[str, Any] = {"_v": lambda x: x, "_try": lambda f: f()}
+    exec(BUILD_HELPER, space)
+    row: dict[str, Any] = {}
+    warnings: list[str] = []
+    fits = space["_tb_length_fits"](
+        SimpleNamespace(frame_rate=clip_rate),
+        SimpleNamespace(frame_rate=seq_rate),
+        frames,
+        landed,
+        row,
+        warnings,
+    )
+    assert fits is (verdict != "partial")
+    assert bool(warnings) is (verdict == "warning")
+    assert row["clipLength"] == frames
+
+
+def test_the_marked_range_of_a_clip_of_another_frame_rate_is_converted(rig: Rig) -> None:
+    clip = add_media_clip(rig, "fast", start=0, length=195)
+    clip.frame_rate = FakeAttr("59.94 fps NDF")  # type: ignore[assignment]
+    clip.in_mark, clip.out_mark = PyTime(10), PyTime(60)
+    rig.handles["c12"] = clip
+    env = put(rig, OVERWRITE, S2, 30)
+    assert env["ok"] is True, env
+    placement = env["result"]["placement"]
+    assert placement["clipLength"] == 50 and placement["foundLength"] == 20
+    assert placement["frameRates"]["clip"] == "59.94 fps NDF"
+
+
+def test_a_put_of_a_clip_whose_frame_rate_cannot_be_read_compares_the_frames_as_they_are(
+    rig: Rig,
+) -> None:
+    rig.handles["c12"].frame_rate = "unknown"
+    env = put(rig, OVERWRITE, S2, 30)
+    assert env["ok"] is True, env
+    assert env["result"]["placement"]["expectedLength"] == 12
+    assert "frameRates" not in env["result"]["placement"]
+    assert any("frame rate could not be read" in w for w in env["result"]["warnings"])
+
+
+def test_a_put_of_a_renamed_clip_that_lands_other_media_is_still_partial(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.handles["c12"].name.set_value("CUT_01_len12")
+    original = PySequence.overwrite
+
+    def other_media(self: PySequence, clip: PyClip, time: PyTime, track: PyTrack) -> Any:
+        out = original(self, clip, time, track)
+        for seg in track.segments:
+            if seg.record_in.frame == time.frame:
+                seg.source_name = "other"
+        return out
+
+    monkeypatch.setattr(PySequence, "overwrite", other_media)
+    env = put(rig, OVERWRITE, S1, 30)
+    assert env["ok"] is False and env["errorCode"] == "FLAME_API_ERROR", env
+    assert "'other'" in env["error"] and "'len12'" in env["error"]
 
 
 def test_a_segment_with_another_source_name_is_still_partial(

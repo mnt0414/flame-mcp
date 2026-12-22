@@ -57,7 +57,7 @@ from flame_mcp.runtime import Runtime, TestHooks
 from flame_mcp.transport import elapsed_ms
 from flame_mcp_bridge.impl import BRIDGE_ABI
 
-SERVER_VERSION: Final[str] = "0.5.0"
+SERVER_VERSION: Final[str] = "0.5.1"
 TESTED_FLAME_VERSIONS: Final[tuple[str, ...]] = ("2025.2.4", "2026.2.3")
 
 TOOL_VERSION_INFO: Final[str] = "flame_version_info"
@@ -194,12 +194,15 @@ def _compact_within_limit(env: Mapping[str, Any]) -> dict[str, Any]:
 def _tool_result(
     env: Mapping[str, Any], mode: ResponseMode = compact_mod.DEFAULT_RESPONSE_MODE
 ) -> types.CallToolResult:
+    images = still_proxy.attachment_images(env)
+    if images:
+        env = still_proxy.discard_unkept(env)
     degraded_env = (
         _compact_within_limit(env) if mode == "compact" else envelope_mod.degrade_for_size(env)
     )
     text = json.dumps(degraded_env, default=str)
     content: list[types.ContentBlock] = [types.TextContent(type="text", text=text)]
-    for data, mime in still_proxy.attachment_images(env):
+    for data, mime in images:
         content.append(
             types.ImageContent(
                 type="image", data=base64.b64encode(data).decode("ascii"), mime_type=mime

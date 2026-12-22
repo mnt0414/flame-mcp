@@ -102,7 +102,7 @@ BUNDLE_NOTES: Final[Mapping[str, str]] = {
         "batch.create_shelf_reel, batch.add_clips into a shelf reel are refused)."
     ),
 }
-RESULT_DETAILS: Final[tuple[str, ...]] = ("auto", "full", "summary")
+RESULT_DETAILS: Final[tuple[str, ...]] = ("auto", "full", "summary", "brief")
 MIXED_NOTE: Final[str] = (
     "A successful write step is only its brief here (mixed detail); a read step and a failed "
     "step keep their result. result_detail='full' gives every step's whole result."
@@ -322,6 +322,8 @@ def _run(args: Mapping[str, Any], ctx: ServerContext) -> ServerResult:
                 hint=denial.hint,
             )
     detail = args.get("result_detail", "auto")
+    if detail == "brief":  # the word the answer uses for what 'summary' leaves of a step
+        detail = "summary"
     if detail == "auto":
         writes = sum(1 for s in checked if s.op is not None and s.op.effect != "read")
         if ctx.response_mode == "compact":
@@ -557,7 +559,7 @@ def register(registry: Registry) -> None:
                     "their brief, failures in full. 'full': every step "
                     "with its result (cut at a size budget) and journal. 'summary': each step "
                     "is {index, op, ok, errorCode, brief} only (a failed step: error and result, "
-                    "not brief).",
+                    "not brief); 'brief' means the same.",
                     required=False,
                     default="auto",
                     enum=RESULT_DETAILS,

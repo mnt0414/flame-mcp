@@ -975,11 +975,11 @@ class Bridge:
         return self._protocol_error_body(req_id, f"unknown handle: {handle}")
 
     def _build_run_callback(
-        self, state: _RequestState, compiled: Any, queued_start: float
+        self, state: _RequestState, compiled: Any, queued_start: float, scheduled_at: float
     ) -> Callable[[], None]:
         """Builds the main-thread callback for one relay-queue item.
 
-        Binds `state`/`compiled`/`queued_start` at call time (this method runs once
+        Binds `state`/`compiled`/`queued_start`/`scheduled_at` at call time (this method runs once
         per relay-queue item) rather than by name, so callbacks built in the same
         `_main_relay_tick` loop iteration each keep their own values instead of all
         closing over whatever the loop variables held last (Python's
@@ -988,7 +988,7 @@ class Bridge:
         """
 
         def _cb() -> None:
-            self._main_run_exec(state, compiled, queued_start)
+            self._main_run_exec(state, compiled, queued_start, scheduled_at)
 
         return _cb
 
@@ -1032,7 +1032,7 @@ class Bridge:
                     },
                 )
                 continue
-            cb = self._build_run_callback(state, compiled, queued_start)
+            cb = self._build_run_callback(state, compiled, queued_start, time.monotonic())
             try:
                 schedule(cb)
             except BaseException as exc:  # must not raise out of a QTimer slot
@@ -1051,7 +1051,9 @@ class Bridge:
                     },
                 )
 
-    def _main_run_exec(self, state: _RequestState, compiled: Any, queued_start: float) -> None:
+    def _main_run_exec(
+        self, state: _RequestState, compiled: Any, queued_start: float, scheduled_at: float
+    ) -> None:
         if threading.current_thread() is not threading.main_thread():
             response: dict[str, Any] = {
                 "ok": False,
@@ -1063,13 +1065,23 @@ class Bridge:
             self._finish_call(state, response)
             return
 
+        run_start = time.monotonic()
+        waits = {
+            "relayWaitMs": int((scheduled_at - queued_start) * 1000),
+            "idleWaitMs": int((run_start - scheduled_at) * 1000),
+        }
         with state.lock:
             if state.status == "CANCELLED":
+                self._logger.warning(
+                    "cancelled callback ran late: id=%s relayWaitMs=%d idleWaitMs=%d",
+                    state.id,
+                    waits["relayWaitMs"],
+                    waits["idleWaitMs"],
+                )
                 return
             state.status = "RUNNING"
 
-        queued_ms = int((time.monotonic() - queued_start) * 1000)
-        run_start = time.monotonic()
+        queued_ms = int((run_start - queued_start) * 1000)
         ns: dict[str, Any] = {"flame": self._flame, "__name__": "__flame_mcp_exec__"}
         try:
             exec(compiled, ns)
@@ -1083,6 +1095,7 @@ class Bridge:
                     "error": f"_result is not JSON-serializable: {exc}",
                     "traceback": "",
                     "queuedMs": queued_ms,
+                    **waits,
                     "runMs": int((time.monotonic() - run_start) * 1000),
                 }
             else:
@@ -1090,6 +1103,7 @@ class Bridge:
                     "ok": True,
                     "result": result_value,
                     "queuedMs": queued_ms,
+                    **waits,
                     "runMs": int((time.monotonic() - run_start) * 1000),
                 }
         # Catch here and return it: Flame swallows exceptions escaping a callback.
@@ -1100,6 +1114,7 @@ class Bridge:
                 "error": _redact_home(traceback.format_exc().strip().splitlines()[-1]),
                 "traceback": _redact_home(traceback.format_exc()),
                 "queuedMs": queued_ms,
+                **waits,
                 "runMs": int((time.monotonic() - run_start) * 1000),
             }
         self._finish_call(state, response)

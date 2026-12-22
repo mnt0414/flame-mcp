@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, assert_never, get_args
 
+from flame_mcp import call_timing
 from flame_mcp.applog import (
     LogMark,
     LogReadResult,
@@ -115,6 +116,10 @@ class BridgeResult:
     """
     hint: str | None = None
     """A hint that fits this failure better than the error code's default one."""
+    relay_wait_ms: int | None = None
+    """Part of `queued_ms` before the bridge handed the call to Flame's idle queue."""
+    idle_wait_ms: int | None = None
+    """Part of `queued_ms` that Flame held the call before running it."""
 
 
 class BridgeProtocolError(Exception):
@@ -585,6 +590,8 @@ def _result_from_response(
         run_ms=response.get("runMs"),
         timeout_phase=response.get("timeoutPhase"),
         pending_handle=_pending_handle_of(response),
+        relay_wait_ms=response.get("relayWaitMs"),
+        idle_wait_ms=response.get("idleWaitMs"),
         app_log=app_read.lines,
         app_log_note=_app_log_note(app_read),
         crash=None,
@@ -753,7 +760,7 @@ def exec(  # matches the wire protocol's `kind: exec`; shadows the builtin on pu
     )
     req = _exec_request(request_id, code, thread, effective_timeout, sent_handle)
 
-    return _exchange(
+    result = _exchange(
         candidate,
         req,
         effective_timeout + CLIENT_TIMEOUT_MARGIN_S,
@@ -763,6 +770,8 @@ def exec(  # matches the wire protocol's `kind: exec`; shadows the builtin on pu
         shell_mark,
         inflight_path,
     )
+    call_timing.record(effective_run_dir, label, thread, result)
+    return result
 
 
 def poll(handle: str, *, run_dir: Path | None = None) -> BridgeResult:
@@ -798,4 +807,6 @@ def poll(handle: str, *, run_dir: Path | None = None) -> BridgeResult:
             )
         return _bridge_lost_result(started, app_log_window, app_mark, shell_mark, None)
 
-    return _result_from_response(response, started, app_log_window, app_mark, inflight_path=None)
+    result = _result_from_response(response, started, app_log_window, app_mark, inflight_path=None)
+    call_timing.record(effective_run_dir, None, "poll", result)
+    return result

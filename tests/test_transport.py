@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import stat
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -936,3 +937,88 @@ def test_the_log_env_overrides_still_win_over_the_connected_version(
     transport.exec("_result = 1", thread="main", timeout_s=0.2, run_dir=run_dir)
 
     assert window_paths == [scratch_dir / "my_app.log", scratch_dir / "my_shell.log"]
+
+
+def _timing_rows(run_dir: Path) -> list[dict[str, Any]]:
+    timing_dir = run_dir.parent / "timing"
+    rows: list[dict[str, Any]] = []
+    for path in sorted(timing_dir.glob("timing_*.jsonl")):
+        rows.extend(json.loads(line) for line in path.read_text(encoding="utf-8").splitlines())
+    return rows
+
+
+def test_exec_records_its_waits_and_run_time_in_the_timing_log(
+    real_bridge: impl.Bridge, loop: FakeMainLoop, run_dir: Path
+) -> None:
+    holder: dict[str, transport.BridgeResult] = {}
+
+    def call() -> None:
+        holder["r"] = transport.exec(
+            "_result = 'secret-code-marker'",
+            thread="main",
+            timeout_s=5,
+            label="desktop.rename",
+            run_dir=run_dir,
+        )
+
+    t = threading.Thread(target=call)
+    t.start()
+    loop.run_until(lambda: "r" in holder, timeout=5)
+    t.join(5)
+
+    result = holder["r"]
+    assert result.idle_wait_ms is not None and result.relay_wait_ms is not None
+    rows = _timing_rows(run_dir)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["label"] == "desktop.rename"
+    assert row["thread"] == "main"
+    assert row["ok"] is True
+    assert row["errorCode"] is None
+    for key in ("queuedMs", "relayWaitMs", "idleWaitMs", "runMs", "durationMs"):
+        assert isinstance(row[key], int), key
+    assert "ts" in row
+    timing_dir = run_dir.parent / "timing"
+    assert stat.S_IMODE(timing_dir.stat().st_mode) == 0o700
+    for path in timing_dir.iterdir():
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert "secret-code-marker" not in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.usefixtures("bridge_answers_within_production_margin")
+def test_a_queued_timeout_is_recorded_in_the_timing_log(
+    real_bridge: impl.Bridge, run_dir: Path
+) -> None:
+    transport.exec("_result = 1", thread="main", timeout_s=0.2, label="probe", run_dir=run_dir)
+    rows = _timing_rows(run_dir)
+    assert len(rows) == 1
+    assert rows[0]["errorCode"] == "TIMEOUT"
+    assert rows[0]["timeoutPhase"] == "queued"
+    assert rows[0]["durationMs"] >= 200
+
+
+def test_a_poll_that_fetches_a_late_result_is_recorded_with_its_run_time(
+    real_bridge: impl.Bridge, loop: FakeMainLoop, run_dir: Path
+) -> None:
+    holder: dict[str, transport.BridgeResult] = {}
+
+    def call() -> None:
+        holder["r"] = transport.exec(
+            "import time\ntime.sleep(0.5)\n_result = 'done'",
+            thread="main-async",
+            timeout_s=0.2,
+            label="render.batch",
+            run_dir=run_dir,
+        )
+
+    t = threading.Thread(target=call)
+    t.start()
+    loop.run_until(lambda: "r" in holder, timeout=5)
+    t.join(5)
+    handle = holder["r"].pending_handle
+    assert handle is not None
+
+    transport.poll(handle, run_dir=run_dir)
+    rows = _timing_rows(run_dir)
+    assert [row["thread"] for row in rows] == ["main-async", "poll"]
+    assert rows[1]["runMs"] >= 500
