@@ -167,7 +167,8 @@ check_crashed() {
     start_line=$(_shell_log_start_line) || return 1
     # /usr/bin/grep on purpose: an interactive shell may alias grep. -a because shell.log can hold
     # non-text bytes, and without it grep treats the file as binary and quietly reports no match.
-    tail -n "+${start_line}" "$SHELL_LOG" | /usr/bin/grep -a -q 'abnormal termination'
+    # Not a pipe: under pipefail, grep -q leaving early can fail tail and hide the match.
+    /usr/bin/grep -a -q 'abnormal termination' < <(tail -n "+${start_line}" "$SHELL_LOG")
 }
 
 # The sample taken after a timeout or a suspected hang is raw evidence, not a verdict. This only

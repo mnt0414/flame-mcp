@@ -323,6 +323,9 @@ def test_exec_main_async_pending_then_poll(
     assert pending.ok is True
     assert pending.pending_handle is not None
 
+    # `pending` can come back before the callback has run at all: pump until its result is written.
+    result_file = run_dir / "results" / f"{pending.pending_handle}.json"
+    loop.run_until(result_file.is_file)
     poll_result = transport.poll(pending.pending_handle, run_dir=run_dir)
     assert poll_result.ok is True
     assert poll_result.result == "done"
@@ -997,6 +1000,7 @@ def test_a_queued_timeout_is_recorded_in_the_timing_log(
     assert rows[0]["durationMs"] >= 200
 
 
+@pytest.mark.usefixtures("bridge_answers_within_production_margin")
 def test_a_poll_that_fetches_a_late_result_is_recorded_with_its_run_time(
     real_bridge: impl.Bridge, loop: FakeMainLoop, run_dir: Path
 ) -> None:
@@ -1004,7 +1008,7 @@ def test_a_poll_that_fetches_a_late_result_is_recorded_with_its_run_time(
 
     def call() -> None:
         holder["r"] = transport.exec(
-            "import time\ntime.sleep(0.5)\n_result = 'done'",
+            "import time\ntime.sleep(1.0)\n_result = 'done'",
             thread="main-async",
             timeout_s=0.2,
             label="render.batch",
@@ -1018,7 +1022,8 @@ def test_a_poll_that_fetches_a_late_result_is_recorded_with_its_run_time(
     handle = holder["r"].pending_handle
     assert handle is not None
 
+    loop.run_until((run_dir / "results" / f"{handle}.json").is_file)
     transport.poll(handle, run_dir=run_dir)
     rows = _timing_rows(run_dir)
     assert [row["thread"] for row in rows] == ["main-async", "poll"]
-    assert rows[1]["runMs"] >= 500
+    assert rows[1]["runMs"] >= 1000
