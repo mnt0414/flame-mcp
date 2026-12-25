@@ -55,6 +55,13 @@ ignore_missing_imports = true
 module = "bridge_qt_selftest"
 ignore_errors = true
 
+[[tool.mypy.overrides]]
+# A dependency of a dependency (mcp -> jsonschema). Its stubs use Python 3.12 syntax since
+# 2026.12.2, which stops mypy at python_version 3.11. The code here never imports it.
+module = "rpds.*"
+follow_imports = "skip"
+follow_imports_for_stubs = true
+
 [tool.ruff]
 target-version = "py311"
 line-length = 100
