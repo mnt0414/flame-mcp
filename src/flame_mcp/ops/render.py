@@ -13,8 +13,9 @@ from typing import Any
 
 from flame_mcp import selectors
 from flame_mcp.effective_effect import deny_destructive_call
-from flame_mcp.ops._common import batch_target_param, build_source
+from flame_mcp.ops._common import batch_target_param, build_source, raise_on_error_src
 from flame_mcp.registry import Registry
+from flame_mcp.render_nodes import check_nodes_arg, wanted_names
 from flame_mcp.render_plan import DEFAULT_MAX_FRAMES, run_plan
 from flame_mcp.render_run import (
     DEFAULT_TIMEOUT_S,
@@ -42,13 +43,17 @@ CATEGORY = Category(
 
 def _plan_to_python(args: Mapping[str, Any]) -> str:
     return build_source(
-        selectors.resolve_code(args["target"], "target"), "_result = _render_plan(target)"
+        selectors.resolve_code(args["target"], "target"),
+        f"_result = _render_plan(target, {wanted_names(args)!r})",
     )
 
 
 def _batch_to_python(args: Mapping[str, Any]) -> str:
+    only = args.get("_only")
     return build_source(
-        selectors.resolve_code(args["target"], "target"), "_result = _render_run(target)"
+        selectors.resolve_code(args["target"], "target"),
+        f"_result = _render_batch(target, {only!r})",
+        "" if only is None else raise_on_error_src(),
     )
 
 
@@ -67,7 +72,21 @@ def _batch_precheck(args: Mapping[str, Any], policy: Any) -> Refusal | None:
         return Refusal(
             "INVALID_ARGS", f"max_frames must be at most {MAX_FRAMES_LIMIT}, got {max_frames}"
         )
-    return None
+    return check_nodes_arg(args)
+
+
+def _nodes_param(what: str) -> OperationParam:
+    return OperationParam(
+        name="nodes",
+        type="array",
+        item_type="selector",
+        description=(
+            f"Optional. 'node' selectors of the Write File / Render nodes {what}; `batch` is the "
+            "target group, `pos` tells nodes of one name apart. Omit for every one that is not "
+            "bypassed."
+        ),
+        required=False,
+    )
 
 
 PLAN_REQUIRES = (
@@ -131,12 +150,16 @@ def register(registry: Registry) -> None:
                 "count of each schematic / shelf reel and of each Desktop reel an effective "
                 "Render node writes to, result.summary.wouldRefuse = what "
                 "render.batch would refuse with its defaults, result.summary.busyNote = that a "
-                "render.batch of these frames occupies Flame while it runs."
+                "render.batch of these frames occupies Flame while it runs. "
+                "With `nodes`, only the nodes it names are effective: result.selection.render "
+                "lists them and result.selection.bypass the ones render.batch would bypass while "
+                "it runs."
             ),
             effect="read",
-            params=(batch_target_param(),),
+            params=(batch_target_param(), _nodes_param("to plan a render of")),
             accepts=("batch",),
             to_python=_plan_to_python,
+            precheck=lambda args, _policy: check_nodes_arg(args),
             wrap=run_plan,
             requires=PLAN_REQUIRES,
         )
@@ -156,7 +179,7 @@ def register(registry: Registry) -> None:
                 "are set by each Write File node's range_start / range_end (default 1-100), not "
                 "by the group's duration -- render.plan shows them. render.batch provides no "
                 "undo: the files on disk and the clips put into the reels stay "
-                "(undo=unsupported; journal.revert has nothing to restore). "
+                "(undo=unsupported; journal.revert cannot take them back). "
                 "Refused before anything is written (PRECONDITION_UNMET, nothing journaled; "
                 "result.problems + result.plan): no Write File / Render node that is not "
                 "bypassed and has an input connected; a Render node that is not bypassed and has "
@@ -166,6 +189,18 @@ def register(registry: Registry) -> None:
                 "max_frames frames in total; an output directory that does not exist; planned "
                 "files that already exist (render.plan's existingPlannedFiles above 0), unless "
                 "allow_overwrite=true. "
+                "With `nodes`, only those nodes render. Flame can only render every node that is "
+                "not bypassed, so the other Write File / Render nodes that would render are "
+                "bypassed while it runs and put back at its end, also when it fails "
+                "(result.temporaryBypass). A node left bypassed is in result.bypassNotRestored "
+                "with the call that puts it back. Also refused then, with nothing changed: a named "
+                "node that is bypassed (it is not switched on) or has no input connected, and any "
+                "Write File / Render node of the group whose bypass cannot be read, or that would "
+                "be bypassed but could not be named to put it back (a name that is not ASCII, or "
+                "the same name and position as another). CONFLICT: "
+                "these nodes changed between the read and the render, and nothing was rendered. "
+                "The limits and refusals above then look at the named nodes only. "
+                "A second render.batch while one runs is refused, not queued. "
                 "Then an intent (planned files, what was already in the directories) is "
                 "journaled, the render runs for at most timeout_s, and the outcome records the "
                 "files really written: result.nodes counts frames per Write File against the "
@@ -194,7 +229,9 @@ def register(registry: Registry) -> None:
                 "journal.check has decided. When the wait ended with the bridge's pending "
                 "handle it is journaled and journal.check asks the bridge for its result "
                 "(that says the render has ended; complete frames on disk do not), then "
-                "counts the output files: landed / partial / failed. With allow_overwrite=true "
+                "counts the output files: landed / partial / failed. It also says whether a bypass "
+                "set for `nodes` is off again (temporaryBypass); journal.revert of the group takes "
+                "off one that is not. With allow_overwrite=true "
                 "the render may overwrite existing files and cannot be undone: such a call "
                 "counts as destructive for FLAME_MCP_ALLOW_EFFECTS (the op stays effect=create). "
                 "Not allowed in plan.run."
@@ -202,8 +239,10 @@ def register(registry: Registry) -> None:
             effect="create",
             undo="unsupported",
             thread="main-async",
+            refuse_overlap=True,
             params=(
                 batch_target_param(),
+                _nodes_param("to render"),
                 OperationParam(
                     name="timeout_s",
                     type="number",

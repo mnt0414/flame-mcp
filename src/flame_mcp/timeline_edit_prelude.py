@@ -326,6 +326,7 @@ def _te_replace(seg, parent, version, track, source, mode):
         position=None,
         returned=None,
         verified=None,
+        colour=None,
         effects={'before': _te_fx_types(seg), 'after': None},
         connected={'count': connected, 'error': problem},
         notices=[_sc_replace_notice(connected)] if connected else [],
@@ -336,6 +337,7 @@ def _te_replace(seg, parent, version, track, source, mode):
         out['notices'].append(_TE_TIMEWARP_NOTICE)
     before = out['before']
     before.update(_te_replace_reads(seg))
+    colour = _kc_colour(seg)
     if mode == 'media':
         returned = seg.smart_replace_media(source)
     else:
@@ -352,6 +354,7 @@ def _te_replace(seg, parent, version, track, source, mode):
         )
     after = _tl_seg_facts(found)
     after.update(_te_replace_reads(found))
+    out['colour'] = _kc_report(colour, _kc_colour(found))
     out['after'] = after
     out['effects']['after'] = _te_fx_types(found)
     out['position'] = _tl_position(parent, version, track, index, found)

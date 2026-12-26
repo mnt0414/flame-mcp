@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from flame_mcp.ops import (
     action,
+    action_edit,
+    action_switches,
+    action_write_shape,
     batch,
     batch_delete,
     checkpoints,
@@ -27,6 +30,7 @@ from flame_mcp.ops import (
     mediahub,
     node,
     node_edit_setup,
+    node_write_channels,
     plan,
     plan_loop,
     project,
@@ -40,6 +44,7 @@ from flame_mcp.ops import (
     segment_effects,
     segment_extract,
     segment_trim,
+    setup_channels,
     setup_read,
     timeline,
     timeline_build,
@@ -84,8 +89,13 @@ def register_all(registry: Registry) -> None:
     batch_delete.register(registry)
     node.register(registry)
     node_edit_setup.register(registry)
+    node_write_channels.register(registry)
     setup_read.register(registry)
     action.register(registry)
+    action_edit.register(registry)
+    action_write_shape.register(registry)
+    action_switches.register(registry)
+    setup_channels.register(registry)
     render.register(registry)
     render_clip.register(registry)
     render_export.register(registry)

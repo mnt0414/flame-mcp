@@ -22,7 +22,7 @@ flame-mcp works best for organizing projects and for routine tasks that follow f
 | Read | List libraries, reels, clips, and sequences. Read segments (video and audio), Batch nodes, and their attributes. Compare two sequences. |
 | Organize | Import media. Create, duplicate, move, reorder, and rename reels, clips, and sequences. Reformat clips. Read and set the Record TC. Delete clips, sequences, and Batch groups. Save the project. |
 | Edit | Trim, slip, replace, and delete segments (closing the gap or leaving it). Cut, insert, and overwrite. Move video tracks. Shorten a sequence. Read and set segment connections. Add and set up Timeline FX. |
-| Batch | Create, connect, and set up nodes. Save and load setups. Read and edit nodes inside Action. Compare a setup with one saved earlier to find values changed by hand. Render. |
+| Batch | Create, connect, and set up nodes. Save and load setups. Read and set the values, keyframes, menus, and colour curves of a node, Matchbox and OFX included. Read and edit nodes inside Action, and draw and reshape GMasks. Compare a setup with one saved earlier to find values changed by hand. Render every output node, or only the ones you name. |
 | Output | Export a clip or a sequence with an export preset. Make a small PNG of one frame to check it. |
 | Multi-step plans | Run several operations as one procedure (`plan.run`). A step can use a value from an earlier step, such as a uid that an earlier step found. |
 | Loops | Run the same steps for each item of a list (`plan.for_each`). A loop that writes shows you its list first and runs only after you approve it, and one `journal.revert` puts the whole loop back. |
@@ -130,6 +130,8 @@ Start with requests that only read. Then try a change whose result you can check
 > "Extract each segment of this sequence to a reel, with 10-frame handles."
 
 > "Load this setup into the current Batch group, and tell me the range before you render."
+
+> "Read the settings of the Colour Correct node in this Batch group, then set its master gain to 80."
 
 Requests that name the target, the action, and how to check the result usually work better than vague requests such as "make it better."
 
@@ -382,7 +384,9 @@ Report security vulnerabilities as described in [SECURITY.md](.github/SECURITY.m
 - Not supported:
   - markers
   - transitions
-  - editing keyframes
+  - editing keyframes outside Batch nodes (for example, in Timeline FX)
+  - changing the layers and settings of Matte Blend and Colour Blend nodes (they can be read)
+  - running Flame's trackers
   - Save Desktop (putting a copy of the Desktop into a library). To save the project, use `project.save`
   - deleting folders, and deleting reels that hold anything (an empty reel on the Desktop or in a Batch group can be deleted)
   - Linux

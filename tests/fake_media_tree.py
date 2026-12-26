@@ -417,6 +417,32 @@ class PyTimelineFX:
         raise NotImplementedError
 
 
+SEGMENT_COLOURS: dict[str, tuple[float, float, float]] = {
+    "Red": (0.3764706254005432, 0.0470588281750679, 0.0470588281750679),
+    "Green": (0.05, 0.35, 0.05),
+}
+"""Labels of the colour coding table (Red as measured, Green INVENTED)."""
+NO_COLOUR = (0.0, 0.0, 0.0)
+
+
+class SegmentColourLabel(FakeAttr):
+    """`PySegment.colour_label`: writing a label also sets `colour`, '' clears both (measured on
+    Flame 2025.2.4 and 2026.2.3); a name that is not in the table is refused."""
+
+    def __init__(self, colour: FakeAttr) -> None:
+        super().__init__("")
+        self._colour = colour
+
+    def set_value(self, value: Any) -> None:
+        if value != "" and value not in SEGMENT_COLOURS:
+            raise RuntimeError("The colour label does not exist in the colour coding table.")
+        self._value = value
+        self._colour.set_value(SEGMENT_COLOURS.get(value, NO_COLOUR))
+
+
+SegmentColourLabel.__name__ = "PyAttribute"
+
+
 class PySegment:
     """A segment of a track.
 
@@ -466,8 +492,10 @@ class PySegment:
         self.source_bit_depth = source_bit_depth  # None = not known (a real segment always has it)
         # what Flame lists besides `name`: values that are tuples / lists, which an op must hand
         # back as structure ([0.0, 0.0, 0.0], []), not as their repr
-        self.attributes = ["name", "colour", "tags", "selected_markers"]
-        self.colour = FakeAttr((0.0, 0.0, 0.0))
+        self.attributes = ["name", "comment", "colour_label", "colour", "tags", "selected_markers"]
+        self.comment = FakeAttr("")
+        self.colour = FakeAttr(NO_COLOUR)
+        self.colour_label = SegmentColourLabel(self.colour)
         self.tags = FakeAttr([])
         self.selected_markers = FakeAttr([])
         fx_list = list(effects)
@@ -1486,8 +1514,13 @@ class PyActionNode(PyNode):
         self.output_types = ["Comp", "Matte", "Z-Depth"]
         self.media_layers: list[Any] = []
         self.connect_calls: list[tuple[str, str, str]] = []
+        self.media_nodes: list[PyNode] = []
         self.connect_makes_nothing = False
         self.create_makes_nothing = False
+        self.import_calls: list[tuple[str, dict[str, Any]]] = []
+        self.import_fails = False
+        self.disconnect_makes_nothing = False
+        self.delete_makes_nothing = False
 
     def _unique(self, base: str) -> str:
         taken = {str(n.name.get_value()) for n in self.nodes}
@@ -1519,6 +1552,67 @@ class PyActionNode(PyNode):
             parent._children.append((child, link_type))
             child._parents.append((parent, link_type))
         return True
+
+    def disconnect_nodes(
+        self, parent: PyCoNode, child: PyCoNode, link_type: str = "Default"
+    ) -> bool:
+        """Cuts one link of the type; False when there is none (measured on Flame 2025.2.4)."""
+
+        def is_it(link: tuple[PyCoNode, str], end: PyCoNode) -> bool:
+            return link[0] is end and link[1].lower() == link_type.lower()
+
+        if not any(is_it(link, parent) for link in child._parents):
+            return False
+        if not self.disconnect_makes_nothing:
+            child._parents = [link for link in child._parents if not is_it(link, parent)]
+            parent._children = [link for link in parent._children if not is_it(link, child)]
+        return True
+
+    def delete_inner(self, inner: PyCoNode) -> bool:
+        """What `flame.delete` does to an inner node: its children stay without a parent, and the
+        cameras Default and Perspective stay though the answer is True (measured on 2025.2.4)."""
+        fixed = str(inner.name.get_value()) in ("Default", "Perspective")
+        if fixed or self.delete_makes_nothing:
+            return True
+        self.nodes = [n for n in self.nodes if n is not inner]
+        for node in self.nodes:
+            node._parents = [link for link in node._parents if link[0] is not inner]
+            node._children = [link for link in node._children if link[0] is not inner]
+        return True
+
+    def _is_in_the_current_group(self) -> bool:
+        assert self._owner is not None
+        desktop = self._owner._desktop
+        return desktop is not None and desktop.current_batch_group.get_value() is self._owner
+
+    def add_media(self) -> PyNode | None:
+        """Only in the current group; the media node is numbered in this Action, and a Surface with
+        a parent Axis comes with it (measured on Flame 2025.2.4)."""
+        if not self._is_in_the_current_group():
+            return None
+        assert self._owner is not None
+        media = PyNode(f"media{len(self.media_nodes) + 1}", node_type="Action Media")
+        media._sockets = {"input": {"Front": [], "Matte": []}, "output": {"Result": ["action1"]}}
+        media._owner = self._owner
+        self._owner.nodes.append(media)
+        self.media_nodes.append(media)
+        axis = PyCoNode(self._unique("axis"), "Axis")
+        surface = PyCoNode(self._unique("surface"), "Surface")
+        self.nodes += [axis, surface]
+        axis._children.append((surface, "Default"))
+        surface._parents.append((axis, "Default"))
+        return media
+
+    def import_fbx(self, path: str, **options: Any) -> list[PyCoNode]:
+        self.import_calls.append((path, options))
+        if not self._is_in_the_current_group() or self.import_fails:
+            raise RuntimeError("Could not import th FBX file. Check the file path.")
+        axis = PyCoNode(self._unique("axis"), "Axis")
+        camera = PyCoNode(self._unique("Camera"), "Camera 3D")
+        self.nodes += [axis, camera]
+        axis._children.append((camera, "Default"))
+        camera._parents.append((axis, "Default"))
+        return [axis, camera]
 
 
 class PyResolution:
@@ -2694,6 +2788,10 @@ class FakeFlame:
         takes the Clip nodes that use its clips; deleting the LAST reel of a group makes Flame
         create the default reels again."""
         kind = type(obj).__name__
+        if isinstance(obj, PyCoNode):
+            batches = [o for o in self.all_objects() if isinstance(o, PyBatch)]
+            actions = [n for b in batches for n in b.nodes if isinstance(n, PyActionNode)]
+            return next(a for a in actions if obj in a.nodes).delete_inner(obj)
         owner = getattr(obj, "owner", None)
         if kind == "PyReel" and isinstance(owner, PyBatch) and obj in owner.reels:
             return owner.delete_reel(obj)

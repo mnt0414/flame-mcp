@@ -61,6 +61,7 @@ from flame_mcp.plan_loop_revert import revert_loop_group
 from flame_mcp.render_check import check_render_intent
 from flame_mcp.render_clip_check import check_render_clip_intent
 from flame_mcp.render_clip_run import RENDER_CLIP_KIND
+from flame_mcp.render_nodes import revert_bypass
 from flame_mcp.render_run import RENDER_KIND
 from flame_mcp.restore import restore_checkpoint
 from flame_mcp.runtime import ServerContext
@@ -483,7 +484,19 @@ def _values_kind(ctx: ServerContext, index: Index, group: str, force: bool) -> S
     return _revert_values(ctx, index, group)
 
 
-_HANDLERS: Final[tuple[_Handler, ...]] = (_desktop_kind, _checkpoint_kind, _values_kind)
+def _render_kind(ctx: ServerContext, index: Index, group: str, force: bool) -> ServerResult | None:
+    del force  # only a bypass that was not seen to be off again is written
+    if not any(v.effective_kind == RENDER_KIND for v in index.groups[group]):
+        return None
+    return revert_bypass(ctx, index, group)
+
+
+_HANDLERS: Final[tuple[_Handler, ...]] = (
+    _render_kind,
+    _desktop_kind,
+    _checkpoint_kind,
+    _values_kind,
+)
 """Tried in order: the first that knows the group reverts it (the last takes any group)."""
 
 

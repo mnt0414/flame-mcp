@@ -409,7 +409,10 @@ def _tb_put(parent, version, track, clip, at, mode):
                startFrame=None, audio=None, warnings=[], ran=True)
     trk = list(list(parent.versions)[version].tracks)[track]
     stamp = _tb_time(parent, at)
+    marks = []
     if mode == 'overwrite':
+        out.update(colour=None, clearedComment=None, markedBefore=None)
+        marks = _kc_marks(parent, version, track, at)
         returned = parent.overwrite(clip, stamp, trk)
     else:
         returned = parent.insert(clip, stamp, trk)
@@ -421,15 +424,29 @@ def _tb_put(parent, version, track, clip, at, mode):
                          'changed': start_before != start_after}
     audio_changed = _tb_audio_judge(out, audio_before, parent)
     video_changed = fp_after != fp_before
-    out['changed'] = video_changed or audio_changed
+    relaid = False
+    if mode == 'overwrite' and not video_changed:
+        relaid = _kc_relaid(marks, _kc_marks(parent, version, track, at))
+    out['changed'] = video_changed or audio_changed or relaid is True
     if not out['changed'] and start_before == start_after:
+        if relaid is None:
+            out['markedBefore'] = _kc_listed([r for r in marks if r['recordIn'] == at])
         return _te_fail(
             out,
             'SILENT_NOOP',
             mode + '(' + repr(out['source']['name']) + ', at ' + str(at) + ') returned '
-            + type(returned).__name__ + ' and nothing in the sequence changed',
+            + type(returned).__name__ + ' and nothing in the sequence changed'
+            + ('' if relaid is not None else ' that could be read; a colour or a comment could '
+               'not be read, so whether Flame cleared it is not known (result.markedBefore)'),
         )
-    _tb_audio_only(out, video_changed or start_before != start_after, audio_changed)
+    _tb_audio_only(
+        out, video_changed or start_before != start_after or relaid is True, audio_changed
+    )
+    if relaid:
+        out['warnings'].append(
+            'the layout is as it was, but the overwrite took effect: a colour or a comment in the '
+            'range changed. The fingerprint does not see that, so journal.changed is false'
+        )
     out['placed'] = _tb_placed(parent, version, track, at)
     length = _tb_expected_length(clip)
     out['placement'], problem = _tb_placement_problem(
@@ -454,6 +471,8 @@ def _tb_put(parent, version, track, clip, at, mode):
             'the length of the put segment was not checked: the in / out marks or the duration '
             'of the clip could not be read'
         )
+    if mode == 'overwrite':
+        _kc_judge_overwrite(out, parent, version, track, at, marks)
     return out
 
 

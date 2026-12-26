@@ -9,9 +9,11 @@ there already. Its result is the one place that says what a `render.batch` call 
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Final
 
+from flame_mcp import envelope as envelope_mod
 from flame_mcp import execution
 from flame_mcp.registry import RegisteredOperation
 from flame_mcp.render_files import (
@@ -21,6 +23,7 @@ from flame_mcp.render_files import (
     list_directory,
     parse_resolved_path,
 )
+from flame_mcp.render_nodes import NOT_NAMED, other_group, selection_of, selection_problems
 
 if TYPE_CHECKING:
     from flame_mcp.runtime import Runtime
@@ -39,6 +42,8 @@ def _range_count(start: Any, end: Any) -> int | None:
 def _skip_reason(row: Mapping[str, Any]) -> str | None:
     if row.get("bypass") is True:
         return "bypassed"
+    if row.get("selected") is False:
+        return f"{NOT_NAMED}: bypassed while the render runs"
     wired = row.get("wiredInputs")
     if wired is None:
         return "its input wiring could not be read"
@@ -211,7 +216,17 @@ def preflight_problems(
     problem is {code, node, message}; empty means the render may go."""
     problems: list[dict[str, Any]] = []
     effective = [n for n in plan.get("nodes") or [] if n.get("effective")]
-    if not effective:
+    if plan.get("rendering"):
+        problems.append(
+            {
+                "code": "flame_rendering",
+                "node": None,
+                "message": "Flame is rendering for another render.batch: wait until it has ended",
+            }
+        )
+    if plan.get("selection") is not None:
+        problems.extend(selection_problems(plan))
+    elif not effective:
         problems.append(
             {
                 "code": "no_effective_node",
@@ -222,7 +237,8 @@ def preflight_problems(
                 ),
             }
         )
-    problems.extend(_unwired_problems(plan))
+    if plan.get("selection") is None:
+        problems.extend(_unwired_problems(plan))
     total = 0
     for node in effective:
         range_problem = _range_problem(node)
@@ -278,6 +294,10 @@ def enrich_plan(raw: Mapping[str, Any]) -> dict[str, Any]:
         "reels": raw.get("reels"),
         "destinationUnsupported": raw.get("destinationUnsupported"),
     }
+    if raw.get("rendering"):
+        plan["rendering"] = True
+    if raw.get("outputsDigest") is not None:
+        plan["selection"] = selection_of(nodes, raw["outputsDigest"])
     effective = [n for n in nodes if n["effective"]]
     plan["summary"] = {
         "nodeCount": len(nodes),
@@ -306,9 +326,13 @@ def run_plan(
     rt: Runtime, op: RegisteredOperation, op_args: dict[str, Any], *, group: str | None = None
 ) -> dict[str, Any]:
     """The `wrap` of `render.plan`: the Flame read, then the disk."""
+    started = time.monotonic()
     env = execution.run_op(op, op_args, run_dir=rt.run_dir)
     raw = env.get("result")
     if env.get("ok") is not True or not isinstance(raw, dict):
         return env
+    foreign = other_group(op_args, raw.get("batch"))
+    if foreign is not None:
+        return envelope_mod.refusal(op, "INVALID_ARGS", foreign, started)
     env["result"] = enrich_plan(raw)
     return env

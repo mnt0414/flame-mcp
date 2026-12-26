@@ -245,8 +245,11 @@ def smart_replace_one(self: PySegment, clip: PyClip, with_fx: bool) -> bool:
 
 def smart_replace_with(self: PySegment, clip: PyClip, with_fx: bool) -> None:
     """Replaces the media of a segment and, when that changed it, of the segments connected to
-    it, in whatever sequence they are (measured on Flame 2025.2.4)."""
+    it, in whatever sequence they are (measured on Flame 2025.2.4). `smart_replace` clears the
+    colour of the segment itself, not that of the connected ones; the comment stays."""
     if smart_replace_one(self, clip, with_fx):
+        if with_fx:
+            self.colour_label.set_value("")
         for other in self._link_group or []:
             if other is not self:
                 smart_replace_one(other, clip, with_fx)

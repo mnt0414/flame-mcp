@@ -242,6 +242,7 @@ class Runtime:
     permissions: dict[str, Any] | None = None
     guard: WriteGuard = field(default_factory=WriteGuard)
     write_lock: threading.RLock = field(default_factory=threading.RLock)
+    _single_flight: threading.Lock = field(default_factory=threading.Lock, init=False)
     response_mode: ResponseMode = DEFAULT_RESPONSE_MODE
     loop_limits: LoopLimits = DEFAULT_LOOP_LIMITS
 
@@ -331,6 +332,30 @@ class Runtime:
         started = time.monotonic()
         if op.effect == "read":
             return self._dispatch(op, op_args, started, link, precondition)
+        if op.refuse_overlap:
+            if not self._single_flight.acquire(blocking=False):
+                return envelope_mod.refusal(
+                    op,
+                    "PRECONDITION_UNMET",
+                    f"nothing was done: another {op.name} of this server has not ended yet",
+                    started,
+                    hint="Wait for the answer of the first call. Do not send the call again: it "
+                    "is refused, not queued.",
+                )
+            try:
+                return self._execute_write(op, op_args, started, link, precondition)
+            finally:
+                self._single_flight.release()
+        return self._execute_write(op, op_args, started, link, precondition)
+
+    def _execute_write(
+        self,
+        op: RegisteredOperation,
+        op_args: dict[str, Any],
+        started: float,
+        link: JournalLink,
+        precondition: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
         # The guard is read only once `write_lock` is held: a write that waited for the lock
         # while another one ended without an answer must see that block. The lock is re-entrant,
         # so the steps and inner calls of this op take it again without waiting.

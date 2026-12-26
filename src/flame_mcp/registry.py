@@ -155,6 +155,7 @@ class RegisteredOperation:
     brief_paths: tuple[str, ...] = ()
     list_fields: ListFields | None = None
     phases: tuple[PhaseSpec, ...] = ()
+    refuse_overlap: bool = False
 
 
 def _check_member(op_name: str, field_name: str, value: str, literal_type: Any) -> None:
@@ -564,6 +565,7 @@ class Registry:
             brief_paths=spec.brief_paths,
             list_fields=spec.list_fields,
             phases=spec.phases,
+            refuse_overlap=spec.refuse_overlap,
         )
         self._operations[name] = registered
         return registered

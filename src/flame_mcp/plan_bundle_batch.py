@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Final
 from flame_mcp import envelope as envelope_mod
 from flame_mcp import execution, selectors
 from flame_mcp.callargs import apply_param_defaults
-from flame_mcp.checkpointed import declared_run_args
+from flame_mcp.checkpointed import declared_run_args, run_with_follow_up, wrote_nothing
 from flame_mcp.checkpoints import BATCH_KIND
 from flame_mcp.journal import JournalLink
 from flame_mcp.plan_bundle import (
@@ -403,8 +403,10 @@ def step_runner(
         refusal = shelf_refusal(ctx, step.op_name, run_args)
         if refusal is not None:
             return _refused(op, refusal)
-        env = execution.run_op(op, run_args, run_dir=ctx.run_dir, timeout_s=spec.timeout_s)
+        env = run_with_follow_up(ctx, op, run_args)
         env["journal"] = {"group": group, "bundled": True}
+        if wrote_nothing(env):
+            env[SKIPPED_KEY] = True
         return _check_created_name(step, env)
 
     return run

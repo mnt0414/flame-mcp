@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from typing import Any
+from dataclasses import replace
+from typing import Any, Final
 
 from flame_mcp import selectors
 from flame_mcp.effective_effect import overwrite_precheck
@@ -21,6 +22,7 @@ from flame_mcp.ops._node_common import (
     batch_of_node,
     canonical_type,
     group_node_names,
+    not_current_refusal,
     read_node,
     rebind_node,
     rebind_params,
@@ -197,32 +199,24 @@ def _duplicate_to_python(args: Mapping[str, Any]) -> str:
     )
 
 
+DUPLICATE_BY_SETUP: Final[str] = (
+    "(Its own answer: 'Nodes need to be in the current batch to be duplicated.') "
+    "Or copy the node by setup: node.save_setup, node.create in the same group (leave name out: "
+    "Flame checks a new name against the nodes of the current group), node.load_setup with the "
+    "saved path, then node.connect for the inputs if needed."
+)
+
+
 def _duplicate_check(rt: Any, args: Mapping[str, Any]) -> Refusal | None:
     """Flame duplicates a node only while its group is the current one: refuse before
     a checkpoint is taken when it is not (or cannot be told)."""
     refusal, _node = read_node(rt, args["target"], "the node")
     if refusal is not None:
         return refusal
-    env = rt.do("batch.info", {"target": dict(batch_of_node(args["target"]))})
-    if env.get("ok") is not True:
-        return refusal_from(env, "the group could not be read")
-    info = env.get("result") or {}
-    if info.get("isCurrent") is True:
-        return None
-    if info.get("isCurrent") is False:
-        why = "the node's Batch group is not the current one"
-    else:
-        why = "it could not be told whether the node's Batch group is the current one"
-    return Refusal(
-        "PRECONDITION_UNMET",
-        f"nothing was run: {why}. Flame duplicates a node only in the current Batch group "
-        "('Nodes need to be in the current batch to be duplicated.'): make the group current in "
-        "Flame, then call this again. Or copy the node by setup: node.save_setup, node.create in "
-        "the same group (leave name out: Flame checks a new name against the nodes of the current "
-        "group), node.load_setup with the saved path, then node.connect for the inputs if "
-        "needed.",
-        result={"ran": False, "group": {"name": info.get("name"), "uid": info.get("uid")}},
-    )
+    refusal = not_current_refusal(rt, batch_of_node(args["target"]), "duplicates a node")
+    if refusal is None or refusal.code != "PRECONDITION_UNMET":
+        return refusal
+    return replace(refusal, message=f"{refusal.message} {DUPLICATE_BY_SETUP}")
 
 
 def _save_setup_to_python(args: Mapping[str, Any]) -> str:
@@ -580,10 +574,16 @@ def register_writes(registry: Registry) -> None:
                 "this machine (PRECONDITION_UNMET, before anything is checkpointed) and again "
                 "inside Flame (load is then not called). Every attribute of the node is read "
                 "before and after: result.changed = {key: {before, after}}, changedKeys, and "
-                "noChange=true when the load changed nothing (e.g. the node already matched the "
-                "file). On Flame 2025.2.4 loading a Clip node's own `.clip_node` file, even "
-                "unedited, turned its UseLuts from False to True, and the next save wrote a `.lut` "
-                "file as well. " + CHECKPOINTED_NODE_NOTE + "Undo: checkpoint -- journal.revert "
+                "noChange=true when the load changed no attribute and no connection (e.g. the node "
+                "already matched the file); a change inside the setup, such as the keys of an "
+                "inner node, is not an attribute and does not show. The file of another node can "
+                "cut the node's connections: result.connectionsLost and connectionsGained = "
+                "[{side, socket, node}] and a `degraded` note say so; connect them again with "
+                "node.connect. On Flame 2025.2.4 loading a Clip node's own `.clip_node` file, "
+                "even unedited, turned its UseLuts from False to True, and the next save "
+                "wrote a `.lut` file as well. "
+                + CHECKPOINTED_NODE_NOTE
+                + "Undo: checkpoint -- journal.revert "
                 "restores the group as saved before the load (settings included)."
             ),
             effect="reversible",

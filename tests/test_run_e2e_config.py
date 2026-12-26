@@ -445,6 +445,66 @@ OLD_CONFIGS: list[OldConfig] = [
         "(setup, stages l, z; each stage starts a flame_mcp subprocess)",
     ),
     OldConfig(
+        "p7_write_channels",
+        "scripts/p7_write_channels_e2e.py",
+        "p3",
+        "p7_write_channels_e2e_*.json",
+        "yes",
+        "no",
+        "no",
+        None,
+        EXIT_WAIT_S,
+        "(setup, stages t, a, l, z; each stage starts a flame_mcp subprocess)",
+    ),
+    OldConfig(
+        "p7_write_shape",
+        "scripts/p7_write_shape_e2e.py",
+        "p3",
+        "p7_write_shape_e2e_*.json",
+        "yes",
+        "no",
+        "no",
+        None,
+        EXIT_WAIT_S,
+        "(setup, stages s, k, r, z; each stage starts a flame_mcp subprocess)",
+    ),
+    OldConfig(
+        "p7_action_edit",
+        "scripts/p7_action_edit_e2e.py",
+        "p3",
+        "p7_action_edit_e2e_*.json",
+        "yes",
+        "no",
+        "no",
+        None,
+        EXIT_WAIT_S,
+        "(setup, stages m, g, d, f, n, z; each stage starts a flame_mcp subprocess)",
+    ),
+    OldConfig(
+        "p7_node_channels",
+        "scripts/p7_node_channels_e2e.py",
+        "p3",
+        "p7_node_channels_e2e_*.json",
+        "yes",
+        "no",
+        "no",
+        None,
+        EXIT_WAIT_S,
+        "(setup, stages c, r, t, p, z; each stage starts a flame_mcp subprocess)",
+    ),
+    OldConfig(
+        "p120_render_nodes",
+        "scripts/p120_render_nodes_e2e.py",
+        "p3",
+        "p120_render_nodes_e2e_*.json",
+        "yes",
+        "no",
+        "no",
+        None,
+        EXIT_WAIT_S,
+        "(setup, stages n, s, r, f, c, t, l, z; each stage starts a flame_mcp subprocess)",
+    ),
+    OldConfig(
         "w3_timewarp",
         "scripts/w3_timewarp_e2e.py",
         "p3",
@@ -578,7 +638,7 @@ def test_list_names_the_configured_e2es_and_the_dedicated_ones(tmp_path: Path) -
     assert proc.returncode == 0, proc.stderr
     names = proc.stdout.split()
     assert sorted(names) == sorted(ALL_NAMES)
-    assert len(names) == 37
+    assert len(names) == 42
 
 
 @pytest.mark.parametrize("name", DEDICATED)
@@ -1324,6 +1384,53 @@ def test_run_flame_with_bridge_refuses_a_bad_variable_before_it_does_anything(
     assert variable in proc.stderr
     assert calls(tmp_path, "open.log") == ""
     assert not (home / "Library").exists()
+
+
+CRASH_CHECK = re.compile(
+    r"^( *)((?:e2e_)?check_crashed)\(\) \{\n.*?^\1\}$", re.MULTILINE | re.DOTALL
+)
+CRASH_CHECK_SCRIPTS = [p for p in ALL_SH if CRASH_CHECK.search(p.read_text(encoding="utf-8"))]
+# Far more than a pipe holds, so a writer whose reader has left is sure to notice.
+LINES_AFTER_THE_CRASH = 200_000
+
+
+def crash_check_status(script: Path, shell_log: Path) -> int:
+    """The status of the script's own crash check on shell_log, read from its first line."""
+    found = CRASH_CHECK.search(script.read_text(encoding="utf-8"))
+    assert found is not None
+    snippet = (
+        "set -euo pipefail\n"
+        "_shell_log_start_line() { echo 1; }\n"
+        "_e2e_shell_log_start_line() { echo 1; }\n"
+        f"{found.group(0)}\n"
+        f"status=0; {found.group(2)} || status=$?\n"
+        'exit "$status"\n'
+    )
+    env = {"PATH": "/usr/bin:/bin", "SHELL_LOG": str(shell_log)}
+    return bash(["-c", snippet], env).returncode
+
+
+def test_the_crash_checks_are_found() -> None:
+    unpublished = {p for p in ALL_SH if p.name == "run_phase0b_auto.sh"}
+    assert {E2E_LIB, RUN_WITH_BRIDGE} | unpublished == set(CRASH_CHECK_SCRIPTS)
+
+
+@pytest.mark.parametrize("script", CRASH_CHECK_SCRIPTS, ids=lambda p: p.name)
+def test_a_crash_early_in_a_long_shell_log_is_seen(script: Path, tmp_path: Path) -> None:
+    shell_log = tmp_path / "shell.log"
+    shell_log.write_text(
+        "abnormal termination\n" + "a later line\n" * LINES_AFTER_THE_CRASH, encoding="utf-8"
+    )
+
+    assert crash_check_status(script, shell_log) == 0
+
+
+@pytest.mark.parametrize("script", CRASH_CHECK_SCRIPTS, ids=lambda p: p.name)
+def test_a_shell_log_without_a_crash_is_not_a_crash(script: Path, tmp_path: Path) -> None:
+    shell_log = tmp_path / "shell.log"
+    shell_log.write_text("a line\n" * 10, encoding="utf-8")
+
+    assert crash_check_status(script, shell_log) == 1
 
 
 @pytest.mark.parametrize("script", [E2E_LIB, RUN_WITH_BRIDGE], ids=lambda p: p.name)

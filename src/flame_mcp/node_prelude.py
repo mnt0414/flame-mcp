@@ -46,8 +46,9 @@ _ACTION_LINK_TYPES = ('default', 'look at', 'gmask', 'gmask exclusive', 'light',
 # node types for which Flame 2025.2.4 makes a second node of the listed types along with the one
 # asked for (measured: creating each of the 97 types of a Batch group one by one)
 _NODE_COMPANIONS = {'Colour Blend': ('Group Input',), 'Matte Blend': ('Group Input',)}
-# node types whose own setup file does not end in "<type>_node" (measured on Flame 2025.2.4)
-_NODE_SETUP_EXTENSION = {'render': 'output_node'}
+# node types whose own setup file does not end in "<type>_node" (measured on Flame 2025.2.4 and,
+# for the GMask Tracer, 2026.2.3)
+_NODE_SETUP_EXTENSION = {'render': 'output_node', 'gmask_tracer': 'mask_node'}
 
 
 def _node_names(batch):
@@ -665,6 +666,22 @@ def _dir_files(directory):
     return out
 
 
+def _node_save_for_read(batch, node, directory, base):
+    # the one Flame call of node.read_channels and action.read_shape: the setup goes into a
+    # directory the server made and removes; the server finds the files it wrote
+    import os
+    returned = node.save_node_setup(os.path.join(directory, base))
+    _make_private_tree(directory)
+    error = None
+    if returned is not True:
+        error = 'save_node_setup returned ' + repr(_ja(returned)) + ' (expected True)'
+    return {
+        'node': _node_row(node, _name_counts(_node_names(batch))),
+        'stable': _stable_node(node, batch),
+        'error': error,
+    }
+
+
 def _node_save_setup(batch, node, path, overwrite):
     import os
     if not isinstance(path, str) or not os.path.isabs(path):
@@ -769,6 +786,47 @@ def _attr_diff(before, after):
     return out
 
 
+def _node_links(node):
+    # the links of a node as sorted [side, socket, neighbour] rows; None when they cannot be read
+    try:
+        state = _sock_state(node)
+    except BaseException:
+        return None
+    return sorted(
+        [side, sock, name] for side in state for sock in state[side] for name in state[side][sock]
+    )
+
+
+def _node_links_after(batch, node, index, count_before):
+    # the links after a load, which may have replaced the node: then those of the one at its place
+    links = _node_links(node)
+    nodes = list(batch.nodes)
+    if links is None and index is not None and len(nodes) == count_before:
+        links = _node_links(nodes[index])
+    return links
+
+
+def _node_links_report(out, before, after):
+    # which links a load cut or made, by socket name and neighbour
+    def rows(links):
+        return [{'side': a, 'socket': b, 'node': c} for a, b, c in links]
+    out['connectionsLost'] = None
+    out['connectionsGained'] = None
+    if before is None or after is None:
+        out['degradedNotes'] = [
+            'the connections of the node could not be read before and after the load: check them '
+            'with node.info'
+        ]
+        return
+    out['connectionsLost'] = rows(_new_names(after, before))
+    out['connectionsGained'] = rows(_new_names(before, after))
+    if out['connectionsLost']:
+        out['degradedNotes'] = [
+            'the load cut ' + str(len(out['connectionsLost'])) + ' connection(s) of the node '
+            '(result.connectionsLost): connect them again with node.connect'
+        ]
+
+
 def _node_load_setup(batch, node, path):
     import os
     name = _v(node.name)
@@ -783,7 +841,9 @@ def _node_load_setup(batch, node, path):
     before = _snap_attrs(node)
     nodes_before = list(batch.nodes)
     index = _node_index(nodes_before, node)
+    links_before = _node_links(node)
     returned = node.load_node_setup(path)
+    links_after = _node_links_after(batch, node, index, len(nodes_before))
     error = None
     error_code = None
     diff = None
@@ -806,16 +866,21 @@ def _node_load_setup(batch, node, path):
     if error is None and returned is not True:
         error = 'load_node_setup returned ' + repr(_ja(returned)) + ' (expected True)'
         error_code = 'FLAME_API_ERROR'
-    return {
+    out = {
         'path': path,
         'node': name,
         'loadReturned': _ja(returned),
-        'noChange': None if diff is None else len(diff) == 0,
+        'noChange': (
+            None if diff is None or links_before is None or links_after is None
+            else len(diff) == 0 and links_before == links_after
+        ),
         'changed': diff,
         'changedKeys': None if diff is None else sorted(diff),
         'error': error,
         'errorCode': error_code,
     }
+    _node_links_report(out, links_before, links_after)
+    return out
 """
 
 ACTION_HELPER = """
@@ -906,12 +971,18 @@ def _action_create_node(node, inner_type):
         else:
             error = 'partial: ' + said
             error_code = 'FLAME_API_ERROR'
+    links = None
+    try:
+        links = [x for x in _ae_links(node) if x['child'] in added_names]
+    except BaseException as exc:
+        notes.append('the links could not be read: ' + (str(exc) or type(exc).__name__))
     out = {
         'requestedType': requested_type,
         'canonicalType': inner_type,
         'created': _try(lambda: _inner_row(created)),
         'added': [r for r in after if r['name'] in added_names],
         'alsoAdded': [n for n in added_names if n != created_name],
+        'links': links,
         'nodesBefore': before_names,
         'nodesAfter': after_names,
         'error': error,

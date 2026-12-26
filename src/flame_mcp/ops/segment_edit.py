@@ -10,10 +10,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Final
 
-from flame_mcp import selectors
+from flame_mcp import segment_colour, selectors
 from flame_mcp.ops._segment_edit import (
     CHECK_PHASES,
     CHECKPOINTED_SEGMENT_NOTE,
+    COLOUR_RESTORED,
     SEGMENT_REQUIRES,
     checkpoint_spec,
     edit_source,
@@ -68,7 +69,9 @@ _REPLACE_DESCRIPTION = (
     "stay); 'media_and_fx' = PySegment.smart_replace (the segment's Timeline FX are dropped "
     "when the clip has none of its own: result.effects shows them before and after; a Resize "
     "that Flame added by itself because of a bit depth difference stays, measured on Flame "
-    "2026.2.3). `source` "
+    "2026.2.3). The segment's colour is kept: 'media_and_fx' clears it in Flame, so it is written "
+    "back in a second Flame call (result.colour = {before, after (right after the replace), "
+    "cleared, restored}, {label, rgb} each; " + COLOUR_RESTORED + "). `source` "
     "is the clip to put in (a wiretap / path / selection selector of a PyClip). "
     "Where the new clip's frames land depends on the segment (measured on Flame 2025.2.4). "
     "On an Unlinked Video segment (made from an EDL) it keeps the offset from the start of the "
@@ -251,7 +254,9 @@ def register(registry: Registry) -> None:
             },
             phases=CHECK_PHASES,
             checkpoint=checkpoint_spec(
-                REPLACE_OP, lambda args: f"before segment.replace ({args.get('mode', 'media')})"
+                REPLACE_OP,
+                lambda args: f"before segment.replace ({args.get('mode', 'media')})",
+                follow_up=segment_colour.put_back,
             ),
             requires=(
                 "PySegment.smart_replace_media",
@@ -263,6 +268,8 @@ def register(registry: Registry) -> None:
                 "PySegment.source_height",
                 "PySegment.file_path",
                 "PySegment.source_uid",
+                "PySegment.colour",
+                "PySegment.colour_label",
                 "PyClip.name",
                 "PyClip.width",
                 "PyClip.height",

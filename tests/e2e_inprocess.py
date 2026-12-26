@@ -82,7 +82,7 @@ class FakeSession:
         else:
             raise AssertionError(f"the harness does not fake the tool {name!r}")
         shaped = server._tool_result(env)
-        return SimpleNamespace(structured_content=shaped.structured_content)
+        return SimpleNamespace(structured_content=shaped.structured_content, content=shaped.content)
 
 
 def install(

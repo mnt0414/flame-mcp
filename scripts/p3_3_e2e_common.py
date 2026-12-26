@@ -156,6 +156,10 @@ declare(
     "segment.replace",
     {"target": _SEG, "source": sel("/wt/c"), "mode": "media_and_fx"},
 )
+declare(
+    "r_set_colour", "segment.set_attributes", {"target": _SEG, "values": {"colour_label": "Red"}}
+)
+declare("r_read_colour", "segment.get_attributes", {"target": _SEG, "keys": ["colour_label"]})
 declare("r_replace_too_short", "segment.replace", {"target": _SEG, "source": sel("/wt/c")})
 declare("r_replace_refused", "segment.replace", {"target": _SEG, "source": sel("/wt/s")})
 declare("r_replace_slip", "segment.slip", {"target": _SEG, "offset": 10})

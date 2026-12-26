@@ -202,7 +202,8 @@ _e2e_shell_log_start_line() {
 e2e_check_crashed() {
     local start_line
     start_line=$(_e2e_shell_log_start_line) || return 1
-    tail -n "+${start_line}" "$SHELL_LOG" | /usr/bin/grep -a -q 'abnormal termination'
+    # Not a pipe: under pipefail, grep -q leaving early can fail tail and hide the match.
+    /usr/bin/grep -a -q 'abnormal termination' < <(tail -n "+${start_line}" "$SHELL_LOG")
 }
 
 #######################################

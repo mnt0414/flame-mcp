@@ -89,6 +89,7 @@ class IntentRecord(TypedDict, total=False):
     targetType: Any
     targetUid: str | None
     tempName: Any
+    temporaryBypass: Any
     tempReel: Any
     tempReelPreexisting: Any
     timeoutS: Any
@@ -147,6 +148,7 @@ class OutcomeRecord(TypedDict, total=False):
     targetIdent: Any
     targetUid: str | None
     tempReelCreated: Any
+    temporaryBypass: Any
     tempRemoved: Any
     touched: Any
     verdict: str | None
@@ -170,6 +172,7 @@ class CheckRecord(TypedDict, total=False):
     renderOutcome: Any
     result: Any
     stillOutcome: Any
+    temporaryBypass: Any
     target: Any
     verdict: str
 
@@ -228,6 +231,7 @@ class GroupFields(GroupRunFields, total=False):
     approval: str | None
     onError: Any
     late: Any
+    temporaryBypass: Any
 
 
 class GroupRecord(GroupFields):

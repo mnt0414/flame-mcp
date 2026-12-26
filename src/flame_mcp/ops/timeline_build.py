@@ -11,10 +11,11 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any, Final
 
-from flame_mcp import selectors
+from flame_mcp import segment_colour, selectors
 from flame_mcp.ops._common import build_source, raise_on_error_src
 from flame_mcp.ops._segment_edit import (
     CHECK_PHASES,
+    COLOUR_RESTORED,
     PHASE_CHECK,
     make_check,
 )
@@ -108,7 +109,23 @@ _OVERWRITE_DESCRIPTION = (
     "PyClip (SELECTOR_TYPE), a version or track that does not exist (SELECTOR_EMPTY). "
     "Measured on Flame 2025.2.4: overwriting a clip that has audio onto a video track also "
     "replaced the audio of the sequence, even where the video segment held the same source and "
-    "did not change. " + _PUT_RESULT + " " + AUDIO_JUDGED + CHECKPOINTED_AUDIO
+    "did not change. "
+    "Flame clears the colour and the comment of what it lays over. When the put segment covers "
+    "exactly one segment that was there (same record in and out), its colour is written back in a "
+    "second Flame call and result.colour = {before, after (right after the overwrite), cleared, "
+    "restored} ({label, rgb} each; "
+    + COLOUR_RESTORED
+    + "); a comment is not written back: result.clearedComment holds its text and degraded "
+    "says so. Any other range carries nothing over: result.colour is null, and when segments with "
+    "a colour or a comment lay in it, result.markedBefore lists them ({recordIn, recordOut, label, "
+    "rgb, comment}, at most 20) and degraded says so. Laying the media that is there already at "
+    "the same frames leaves the layout as it was: when a colour or a comment in the range changed, "
+    "the call is ok and result.changed is true (result.warnings says so; journal.changed is "
+    "false), and SILENT_NOOP when nothing else changed either. "
+    + _PUT_RESULT
+    + " "
+    + AUDIO_JUDGED
+    + CHECKPOINTED_AUDIO
 )
 _INSERT_DESCRIPTION = (
     "Insert a clip into one track of a sequence at a record frame, moving what follows in that "
@@ -167,12 +184,17 @@ _CREATE_TRACK_DESCRIPTION = (
 )
 
 
-def checkpoint_spec(op_name: str, label: Callable[[Mapping[str, Any]], str]) -> CheckpointSpec:
+def checkpoint_spec(
+    op_name: str,
+    label: Callable[[Mapping[str, Any]], str],
+    follow_up: Callable[[Any, dict[str, Any]], dict[str, Any]] | None = None,
+) -> CheckpointSpec:
     return CheckpointSpec(
         target_kind="timeline",
         batch_arg="sequence",
         label=label,
         check=make_check(op_name),
+        follow_up=follow_up,
     )
 
 
@@ -353,12 +375,13 @@ PUT_REQUIRES = (
 
 
 def _register_put(
-    registry: Registry, name: str, description: str, requires: str, mode: str
+    registry: Registry, name: str, description: str, requires: tuple[str, ...], mode: str
 ) -> None:
+    follow_up = segment_colour.put_back if mode == "overwrite" else None
     registry.register(
         OperationSpec(
             name=name,
-            brief_paths=("at", "placed"),
+            brief_paths=("at", "placed", "clearedComment", "markedBefore"),
             category="timeline",
             description=description,
             effect="reversible",
@@ -374,17 +397,26 @@ def _register_put(
             to_python=_put_to_python(mode),
             precheck=_put_precheck,
             phases=CHECK_PHASES,
-            checkpoint=checkpoint_spec(name, _put_label(mode)),
-            requires=(requires, *PUT_REQUIRES, *AUDIO_REQUIRES),
+            checkpoint=checkpoint_spec(name, _put_label(mode), follow_up=follow_up),
+            requires=(*requires, *PUT_REQUIRES, *AUDIO_REQUIRES),
         )
     )
 
 
 def register(registry: Registry) -> None:
     _register_put(
-        registry, OVERWRITE_OP, _OVERWRITE_DESCRIPTION, "PySequence.overwrite", "overwrite"
+        registry,
+        OVERWRITE_OP,
+        _OVERWRITE_DESCRIPTION,
+        (
+            "PySequence.overwrite",
+            "PySegment.colour",
+            "PySegment.colour_label",
+            "PySegment.comment",
+        ),
+        "overwrite",
     )
-    _register_put(registry, INSERT_OP, _INSERT_DESCRIPTION, "PySequence.insert", "insert")
+    _register_put(registry, INSERT_OP, _INSERT_DESCRIPTION, ("PySequence.insert",), "insert")
     registry.register(
         OperationSpec(
             name=CUT_OP,

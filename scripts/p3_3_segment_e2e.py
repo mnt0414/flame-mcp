@@ -38,7 +38,7 @@ Stages (material: scripts/make_p2_media.sh and make_p2_tc_media.sh)
   r  segment.replace: media / media_and_fx; a clip too short for the range is SILENT_NOOP and
      nothing changes; the scenario-1 shrink -- p2_src_tc1h replaced by p2_rep_tc1h_plus10 lands 10
      frames late (the OFFSET is kept, not the timecode) and slip(10) brings the source timecode
-     back; refusals; a revert.
+     back; refusals; a revert; the segment keeps its colour in both modes.
   e  the effect ops: create (Blur, Burn-in Letterbox, a case-insensitive type, a duplicate, an
      unknown type), set_effect (mode / ratio / colour read back; values outside the candidates or
      the range refused), save_setup (the files per type), load_setup (save, change, load: the

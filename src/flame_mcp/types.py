@@ -200,6 +200,11 @@ class CheckpointSpec:
     Desktop (`timeline.checkpoint` / `timeline.fingerprint`) instead of a Batch group. `batch_arg`
     then holds a wiretap / path / selection selector of it, or (with `group_selector` /
     `rebind`) a `segment` selector whose parent it is.
+    `follow_up`: `(ctx, envelope of the run) -> envelope`, called right after the run, before the
+    fingerprint is read back, for a write that must be a Flame call of its own.
+    `run`: `(ctx, op, args) -> envelope`, called instead of sending the op's own code once, for a
+    write whose server side works between two calls to Flame. `result.ran` is False when it ended
+    before anything was written.
     """
 
     batch_arg: str = "target"
@@ -209,6 +214,8 @@ class CheckpointSpec:
     group_selector: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None
     rebind: Callable[[Mapping[str, Any], dict[str, Any]], dict[str, Any]] | None = None
     target_kind: Literal["batch", "timeline"] = "batch"
+    follow_up: Callable[[Any, dict[str, Any]], dict[str, Any]] | None = None
+    run: Callable[[Any, Any, Mapping[str, Any]], dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True)
@@ -321,3 +328,6 @@ class OperationSpec:
     phases: tuple[PhaseSpec, ...] = ()
     brief_paths: tuple[str, ...] = ()
     list_fields: ListFields | None = None
+    refuse_overlap: bool = False
+    """A call that arrives while another of the op has not ended is refused instead of waiting for
+    `write_lock` (one gate for all ops that set it)."""

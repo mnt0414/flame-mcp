@@ -540,7 +540,7 @@ def test_the_run_is_sent_by_the_groups_uid_with_no_loop_in_the_generated_code(
     render(rig)
     code = next(c.code for c in rig.exec.calls if c.label == "render.batch")
     assert (
-        "_render_run(target)" in code
+        "_render_batch(target, None)" in code
         and "'uid-b1'" in code
         and "'BG1'" not in code.split("__op_src =")[1].split("\n")[0]
     )

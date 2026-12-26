@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 import journal_test_helpers
-from flame_mcp import checkpoints
+from flame_mcp import saved_read
 from flame_mcp.policy import Policy
 from flame_mcp.setup_edit import WORKDIR_MAX_AGE_DAYS
 from flame_mcp.setup_work import work_root
@@ -326,7 +326,7 @@ def test_a_work_directory_that_cannot_be_made_fails_in_the_envelope(
     def refuse(directory: Path) -> None:
         raise PermissionError(13, "Permission denied", str(directory))
 
-    monkeypatch.setattr(checkpoints, "make_private_dirs", refuse)
+    monkeypatch.setattr(saved_read, "make_private_dirs", refuse)
     env = compare(rig, baseline)
     assert env["ok"] is False and env["errorCode"] == "POLICY_DENIED"
     assert "Permission denied" in env["error"]

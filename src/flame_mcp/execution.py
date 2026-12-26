@@ -25,6 +25,7 @@ from typing import Any, Final
 
 from flame_mcp import envelope as envelope_mod
 from flame_mcp import transport
+from flame_mcp.action_edit_prelude import ACTION_EDIT_HELPER
 from flame_mcp.attribute_prelude import ATTRIBUTE_HELPER
 from flame_mcp.batch_delete_prelude import BATCH_DELETE_HELPER
 from flame_mcp.batch_prelude import BATCH_HELPER
@@ -44,9 +45,11 @@ from flame_mcp.read_prelude import READ_HELPER
 from flame_mcp.registry import RegisteredOperation
 from flame_mcp.render_clip_prelude import RENDER_CLIP_HELPER
 from flame_mcp.render_prelude import RENDER_HELPER
+from flame_mcp.segment_colour_prelude import SEGMENT_COLOUR_HELPER
 from flame_mcp.segment_connection_prelude import CONNECTION_HELPER
 from flame_mcp.segment_extract_prelude import EXTRACT_HELPER
 from flame_mcp.setup_edit_prelude import SETUP_EDIT_HELPER
+from flame_mcp.setup_swap_prelude import SETUP_SWAP_HELPER
 from flame_mcp.still_prelude import STILL_HELPER
 from flame_mcp.tc_prelude import TC_HELPER
 from flame_mcp.timeline_build_prelude import BUILD_HELPER
@@ -474,6 +477,7 @@ _HELPER_LINES: Final[tuple[str, ...]] = tuple(
         BATCH_HELPER,
         NODE_HELPER,
         ACTION_HELPER,
+        ACTION_EDIT_HELPER,
         RENDER_HELPER,
         DESKTOP_HELPER,
         MEDIA_HELPER,
@@ -484,6 +488,7 @@ _HELPER_LINES: Final[tuple[str, ...]] = tuple(
         USAGE_HELPER,
         TIMELINE_HELPER,
         TRIM_HELPER,
+        SEGMENT_COLOUR_HELPER,
         EDIT_HELPER,
         BUILD_HELPER,
         CREATE_HELPER,
@@ -503,6 +508,7 @@ _HELPER_LINES: Final[tuple[str, ...]] = tuple(
         EXPORT_HELPER,
         STILL_HELPER,
         SETUP_EDIT_HELPER,
+        SETUP_SWAP_HELPER,
     )
     for line in (helper.strip("\n"), "")
 )

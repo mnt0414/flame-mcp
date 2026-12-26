@@ -33,7 +33,9 @@ PITFALLS: Final[tuple[Mapping[str, str], ...]] = (
         "text": "smart_replace (segment.replace mode=media_and_fx) drops the segment's effects "
         "when the replacing media has none of its own (a Resize that Flame added by itself "
         "because of a bit depth difference stays: measured on Flame 2026.2.3). To keep them "
-        "use mode=media (smart_replace_media).",
+        "use mode=media (smart_replace_media). smart_replace and PySequence.overwrite also clear "
+        "the segment's colour: segment.replace and timeline.overwrite write it back, "
+        "eval.run code has to do it itself (measured in a call of its own).",
     },
     {
         "text": "A sequence whose bit depth differs from its media gets a Resize on those segments "

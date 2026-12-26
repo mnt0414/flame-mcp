@@ -15,7 +15,7 @@ from functools import cache
 from typing import TYPE_CHECKING, Any, Final
 
 from flame_mcp import execution, selectors
-from flame_mcp.checkpointed import declared_run_args
+from flame_mcp.checkpointed import declared_run_args, run_with_follow_up, wrote_nothing
 from flame_mcp.checkpoints import TIMELINE_KIND
 from flame_mcp.journal import JournalLink
 from flame_mcp.plan_bundle import (
@@ -165,16 +165,9 @@ def step_runner(
         assert op is not None and step.op_name is not None
         if op.checkpoint is not None and op.checkpoint.target_kind == TIMELINE_KIND.name:
             run_args = rebound(op, step.args, target.stable)
-            env = execution.run_op(
-                op, run_args, run_dir=ctx.run_dir, timeout_s=op.checkpoint.timeout_s
-            )
+            env = run_with_follow_up(ctx, op, run_args)
             env["journal"] = {"group": group, "bundled": True}
-            result = env.get("result")
-            if (
-                env.get("ok") is not True
-                and isinstance(result, dict)
-                and result.get("ran") is False
-            ):
+            if wrote_nothing(env):
                 env[SKIPPED_KEY] = True
             return env
         return ctx.do(step.op_name, rebound(op, step.args, target.stable), link=JournalLink(group))

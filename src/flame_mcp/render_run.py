@@ -59,6 +59,15 @@ from flame_mcp.render_files import (
     spec_frames_present,
     written_since,
 )
+from flame_mcp.render_nodes import (
+    BYPASS_KEY,
+    NOT_STARTED,
+    bypass_after,
+    bypass_before,
+    left_note,
+    run_args,
+    with_put_back,
+)
 from flame_mcp.render_plan import frames_of, preflight_problems
 from flame_mcp.types import ErrorCode, ServerOpError
 from flame_mcp.write_run import (
@@ -80,6 +89,13 @@ MAX_FRAMES_LIMIT: Final[int] = 100_000
 RENDER_KIND: Final[str] = "render"
 """`kind` of a render intent in the journal (`journal.check` dispatches on it)."""
 _NOT_FOUND_CODE: Final[str] = "SELECTOR_EMPTY"
+
+
+LOST_BYPASS_HINT: Final[str] = (
+    "This render bypassed the output nodes that are not in nodes, and Flame takes the bypass off "
+    "when the render ends. journal.check says whether each is off again (temporaryBypass); "
+    "journal.revert of this group takes off what is left."
+)
 
 
 def _node_targets(plan: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -129,7 +145,8 @@ def _intent_record(
         }
         for t in targets
     ]
-    return {
+    temporary = bypass_before(plan)
+    record: IntentRecord = {
         "type": "intent",
         "id": intent_id,
         "group": group_id,
@@ -147,6 +164,9 @@ def _intent_record(
         "nodes": nodes,
         "reelsBefore": plan.get("reels"),
     }
+    if temporary is not None:
+        record["temporaryBypass"] = temporary
+    return record
 
 
 def _judge_nodes(
@@ -254,14 +274,14 @@ def _read_plan(
         raise Refused(
             envelope_mod.refusal(op, exc.code, exc.message, started, hint=exc.hint)
         ) from exc
-    plan_env = rt.do("render.plan", {"target": op_args["target"]})
+    named = {"nodes": op_args["nodes"]} if "nodes" in op_args else {}
+    plan_env = rt.do("render.plan", {"target": op_args["target"], **named})
     if plan_env.get("ok") is not True:
         raise Refused(
             envelope_mod.refusal(
                 op,
                 errors.as_error_code(str(plan_env.get("errorCode"))),
-                "nothing was run: the group's Write File / Render nodes could not be read "
-                f"({plan_env.get('error')})",
+                f"nothing was run: render.plan of the group failed ({plan_env.get('error')})",
                 started,
                 result={"ran": False},
                 hint=plan_env.get("hint"),
@@ -339,16 +359,19 @@ def run_render(
         )
     except Refused as stop:
         return stop.env
-    return run_and_close(
+    env = run_and_close(
         rt,
         op,
-        {**op_args, "target": plan["stable"]},
+        {"target": plan["stable"], **run_args(plan)},
         timeout_s=timeout_s,
         handle=client_handle,
         intent_id=intent_id,
         group_id=group_id,
         finish=lambda env: _finish(rt, op, env, plan, targets, intent_id, group_id, started),
     )
+    if bypass_before(plan) and BYPASS_KEY not in (env.get("result") or {}):
+        env["hint"] = f"{env.get('hint') or ''} {LOST_BYPASS_HINT}".strip()
+    return env
 
 
 def judge_render(
@@ -488,9 +511,10 @@ def _render_result(
     expected: int,
     checked: bool,
     missing: list[dict[str, Any]],
+    code: Any,
 ) -> dict[str, Any]:
-    return {
-        "ran": True,
+    result = {
+        "ran": flame.get("renderCalled") is not False,
         "group": plan.get("batch"),
         "renderOption": "Foreground",
         "returned": flame.get("returned"),
@@ -513,6 +537,13 @@ def _render_result(
         "destinationUnsupported": flame.get("destinationUnsupported"),
         "undo": "unsupported: the frames on disk and the clips in the reels stay",
     }
+    before = bypass_before(plan)
+    if before is not None:
+        temporary = bypass_after(before, flame, code)
+        result["ran"] = flame.get("renderCalled", code not in NOT_STARTED)
+        result[BYPASS_KEY] = temporary
+        result["bypassNotRestored"] = with_put_back(plan.get("stable"), temporary)
+    return result
 
 
 def _finish(
@@ -555,13 +586,20 @@ def _finish(
     record = _outcome_record(
         intent_id, group_id, judged.ok, judged.code, judged.message, rows, written, expected, flame
     )
+    code = env.get("errorCode")
+    result = _render_result(plan, flame, rows, written, expected, checked, missing, code)
+    if BYPASS_KEY in result:
+        record["temporaryBypass"] = result[BYPASS_KEY]
+        note = left_note(result[BYPASS_KEY])
+        if note is not None:
+            degraded = [*degraded, f"{note}: result.bypassNotRestored has the call for each"]
     settled = settle_envelope(
         rt,
         op,
         env,
         judged,
         record,
-        result=_render_result(plan, flame, rows, written, expected, checked, missing),
+        result=result,
         affected=written,
         partial={"written": written, "expected": expected} if checked else None,
         degraded=degraded,

@@ -29,6 +29,10 @@ What it encodes (measured on Flame 2025.2.4):
     reel is `Batch Renders`. `destination.values` cannot be read. Only 'Batch Reels' and
     'Reel Groups' are followed; any other kind is recorded in `destinationUnsupported` and not
     counted.
+  - `PyBatch.render` takes no node. With `nodes`, `_render_only` bypasses the other output nodes,
+    renders and puts the bypass back in one call. `_render_batch` marks the process while a render
+    runs, so a call that reaches Flame meanwhile is refused instead of reading the temporary
+    bypass as the user's.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ RENDER_HELPER = (
     f"_DESKTOP_RENDER_REEL = {DESKTOP_RENDER_REEL!r}\n"
     + """
 _RENDER_PY_TYPES = ('PyWriteFileNode', 'PyRenderNode')
+_RENDER_MARK = '_flame_mcp_rendering'
 
 
 def _attr_or_none(node, key):
@@ -58,6 +63,7 @@ def _render_node_row(node):
     is_writer = py_type == 'PyWriteFileNode'
     row = {
         'name': _try(lambda: _v(node.name)),
+        'pos': _node_pos(node),
         'pyType': py_type,
         'kind': 'write_file' if is_writer else 'render',
         'bypass': _attr_or_none(node, 'bypass'),
@@ -120,22 +126,55 @@ def _render_destination_lookup(batch, dest):
     return info, clips
 
 
-def _render_scan(batch):
+def _render_outputs(batch):
+    return [n for n in list(batch.nodes) if type(n).__name__ in _RENDER_PY_TYPES]
+
+
+def _render_digest(outputs):
+    import hashlib
+    import json
+    rows = [
+        [_try(lambda n=n: _v(n.name)), _node_pos(n), _attr_or_none(n, 'bypass')] for n in outputs
+    ]
+    return hashlib.sha256(json.dumps(rows).encode('ascii')).hexdigest()
+
+
+def _render_pick(batch, outputs, wanted):
+    picked = set()
+    for name, pos in wanted:
+        node = _resolve_node(batch, name, pos)
+        if type(node).__name__ not in _RENDER_PY_TYPES:
+            raise _OpError(
+                'SELECTOR_TYPE',
+                'node ' + repr(name) + ' is a ' + type(node).__name__
+                + ', not a Write File / Render node',
+            )
+        index = _node_index(outputs, node)
+        if index is None:
+            raise _OpError(
+                'SELECTOR_AMBIGUOUS',
+                'node ' + repr(name) + ' cannot be told from another node of its name and position',
+            )
+        picked.add(index)
+    return picked
+
+
+def _render_scan(batch, picked=None):
     nodes = []
     desktop = []
     unsupported = []
     seen = set()
-    for node in list(batch.nodes):
-        if type(node).__name__ not in _RENDER_PY_TYPES:
-            continue
+    for index, node in enumerate(_render_outputs(batch)):
         row = _render_node_row(node)
         nodes.append(row)
+        if picked is not None:
+            row['selected'] = index in picked
         if row['kind'] != 'render':
             continue
         dest = row['destination']
         found = _render_destination_lookup(batch, dest)
         row['destinationReel'] = None if found is None else found[0]
-        if not _render_row_effective(row):
+        if row.get('selected') is False or not _render_row_effective(row):
             continue
         if found is None:
             entry = {'node': row['name'], 'destination': dest}
@@ -185,9 +224,18 @@ def _render_reel_counts(rows):
     return counts
 
 
-def _render_plan(batch):
-    scan = _render_scan(batch)
+def _render_marked():
+    import sys
+    return bool(getattr(sys, _RENDER_MARK, False))
+
+
+def _render_plan(batch, wanted=None):
+    outputs = _render_outputs(batch)
+    picked = None if wanted is None else _render_pick(batch, outputs, wanted)
+    scan = _render_scan(batch, picked)
     return {
+        'rendering': _render_marked(),
+        'outputsDigest': None if picked is None else _render_digest(outputs),
         'batch': _batch_ident(batch),
         'stable': _batch_selector(batch),
         'nodes': scan['nodes'],
@@ -235,5 +283,74 @@ def _render_run(batch):
         'reelsAfter': _render_reel_counts(after),
         'destinationUnsupported': scan['unsupported'],
     }
+
+
+def _render_bypass_back(nodes):
+    rows = []
+    for node in nodes:
+        row = {
+            'name': _try(lambda n=node: _v(n.name)),
+            'pos': _node_pos(node),
+            'before': False,
+        }
+        try:
+            if _attr_or_none(node, 'bypass') is not False:
+                node.bypass.set_value(False)
+        except BaseException as exc:
+            row['error'] = type(exc).__name__ + ': ' + str(exc)
+        row['after'] = _attr_or_none(node, 'bypass')
+        row['restored'] = row['after'] is False
+        rows.append(row)
+    return rows
+
+
+def _render_only(batch, digest, off):
+    out = {'error': None, 'errorCode': None, 'renderCalled': False, 'temporaryBypass': []}
+    outputs = _render_outputs(batch)
+    if _render_digest(outputs) != digest:
+        out['errorCode'] = 'CONFLICT'
+        out['error'] = (
+            'nothing was rendered or bypassed: the Write File / Render nodes of the group (their '
+            'names, positions or bypass) changed since they were read'
+        )
+        return out
+    others = [outputs[i] for i in off]
+    expected = [True if i in off else _attr_or_none(n, 'bypass') for i, n in enumerate(outputs)]
+    try:
+        for node in others:
+            node.bypass.set_value(True)
+        if [_attr_or_none(n, 'bypass') for n in outputs] != expected:
+            raise _OpError(
+                'FLAME_API_ERROR',
+                'nothing was rendered: Flame did not take the bypass of the nodes that are not '
+                'to render',
+            )
+        out['renderCalled'] = True
+        out.update(_render_run(batch))
+    except _OpError as exc:
+        out['errorCode'] = exc.code
+        out['error'] = exc.message
+    except BaseException as exc:
+        out['errorCode'] = 'FLAME_API_ERROR'
+        out['error'] = type(exc).__name__ + ': ' + str(exc)
+    finally:
+        out['temporaryBypass'] = _render_bypass_back(others)
+    return out
+
+
+def _render_batch(batch, only=None):
+    import sys
+    if _render_marked():
+        raise _OpError(
+            'PRECONDITION_UNMET',
+            'nothing was rendered: Flame is rendering for another render.batch',
+        )
+    setattr(sys, _RENDER_MARK, True)
+    try:
+        if only is None:
+            return _render_run(batch)
+        return _render_only(batch, only['digest'], only['off'])
+    finally:
+        setattr(sys, _RENDER_MARK, False)
 """
 )

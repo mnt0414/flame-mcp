@@ -51,6 +51,8 @@ def test_segment_info_returns_full_detail() -> None:
     assert value["sourceFrameRate"] == "23.976 fps"
     assert value["attributes"] == {
         "name": "seg1",
+        "comment": "",
+        "colour_label": "",
         "colour": [0.0, 0.0, 0.0],
         "tags": [],
         "selected_markers": [],

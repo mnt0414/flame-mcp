@@ -528,6 +528,27 @@ def declared_run_args(
     return {**op_args, spec.batch_arg: stable}
 
 
+def wrote_nothing(env: Mapping[str, Any]) -> bool:
+    """The run failed and says it ended before anything was written. Restoring the checkpoint would
+    then only undo what somebody else changed since it was taken."""
+    result = env.get("result")
+    return env.get("ok") is not True and isinstance(result, dict) and result.get("ran") is False
+
+
+def run_with_follow_up(
+    ctx: ServerContext, op: RegisteredOperation, run_args: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Runs an op that declares a `CheckpointSpec` (its `run` when it has one), then its
+    `follow_up`. The single call and a step of a bundled plan both go through here."""
+    spec = op.checkpoint
+    assert spec is not None
+    if spec.run is not None:
+        env = spec.run(ctx, op, run_args)
+    else:
+        env = execution.run_op(op, run_args, run_dir=ctx.run_dir, timeout_s=spec.timeout_s)
+    return env if spec.follow_up is None else spec.follow_up(ctx, env)
+
+
 def run_declared(
     rt: Runtime,
     op: RegisteredOperation,
@@ -541,7 +562,6 @@ def run_declared(
     started = time.monotonic()
     meta = envelope_mod.execution_meta(op)
     words = Words(what=f"this {op.name} call")
-    timeout_s = spec.timeout_s
     target_kind = kind_named(spec.target_kind)
     try:
         refuse_if_denied(rt, target_kind.needed_ops)
@@ -568,8 +588,11 @@ def run_declared(
             )
 
     def run(stable: dict[str, Any]) -> dict[str, Any]:
-        run_args = declared_run_args(spec, op_args, stable)
-        return execution.run_op(op, run_args, run_dir=rt.run_dir, timeout_s=timeout_s)
+        return run_with_follow_up(rt, op, declared_run_args(spec, op_args, stable))
+
+    def note_unwritten(outcome: OutcomeRecord, env: dict[str, Any], _after: str | None) -> None:
+        if spec.run is not None and wrote_nothing(env):
+            outcome["touched"] = False
 
     group_selector = spec.group_selector(op_args) if spec.group_selector is not None else None
     try:
@@ -584,9 +607,14 @@ def run_declared(
             run=run,
             judge=_judge_declared,
             failed_key=op.name,
+            outcome_extra=note_unwritten,
             link=JournalLink(group),
             checkpoint_kind=target_kind,
         )
     except PreRunRefusal as exc:
         return refusal_envelope(op, exc, words, meta, started, journal_dir=rt.journal.directory)
+    if spec.run is not None and wrote_nothing(facts.env):
+        env = run_envelope(facts, words, meta, failure_hint=False)
+        env["journal"].pop("revert")
+        return env
     return run_envelope(facts, words, meta, failure_hint=True)

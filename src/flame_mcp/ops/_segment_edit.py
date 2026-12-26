@@ -71,6 +71,15 @@ CHECKPOINTED_SEGMENT_NOTE: Final[str] = (
 )
 
 
+COLOUR_RESTORED: Final[str] = (
+    "restored is true when it was written back, null when there was nothing to write, false when "
+    "the write failed: the call is still ok, degraded says why and result.colour.putBack is the "
+    "call that puts it back. When the write of the colour got no answer, the call ends with that "
+    "errorCode (TIMEOUT, BRIDGE_LOST, BRIDGE_UNAVAILABLE) although the replacement was made: do "
+    "not repeat it, run journal.check"
+)
+
+
 def segment_target_param() -> OperationParam:
     return OperationParam(
         name="target", type="selector", description=SEGMENT_TARGET_DESCRIPTION, required=True
@@ -139,11 +148,16 @@ def make_check(op_name: str) -> CheckpointCheck:
     return check
 
 
-def checkpoint_spec(op_name: str, label: Callable[[Mapping[str, Any]], str]) -> CheckpointSpec:
+def checkpoint_spec(
+    op_name: str,
+    label: Callable[[Mapping[str, Any]], str],
+    follow_up: Callable[[Any, dict[str, Any]], dict[str, Any]] | None = None,
+) -> CheckpointSpec:
     return CheckpointSpec(
         target_kind="timeline",
         label=label,
         check=make_check(op_name),
         group_selector=group_selector,
         rebind=rebind,
+        follow_up=follow_up,
     )

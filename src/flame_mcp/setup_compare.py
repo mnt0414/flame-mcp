@@ -121,6 +121,13 @@ _NOISE_FLAG_MASK: Final[int] = sum(1 << bit for bit in NOISE_FLAG_BITS)
 _LINE_KEY_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"#?\s*(?:" + "|".join(IGNORED_LINE_KEYS) + r")(?:\s|$)"
 )
+SAVE_NOISE: Final[str] = "|".join(
+    [r"(?m:^[ \t#]*(?:" + "|".join(IGNORED_LINE_KEYS) + r")(?:[ \t].*)?$)"]
+    + [f"<{tag}>[^<]*</{tag}>" for tag in IGNORED_XML_TAGS]
+)
+"""What differs between two saves of a node nobody touched, as one pattern over a whole file.
+`normalize` leaves out more, so that a load is not taken for a change; here a real change must not
+be missed."""
 _VALUE_LINE: Final[re.Pattern[str]] = re.compile(r"Value\s")
 _SIZE_LINE: Final[re.Pattern[str]] = re.compile(r"Size [1-9]")
 _XML_DROP: Final[re.Pattern[str]] = re.compile(
@@ -304,10 +311,14 @@ def _text_of(data: bytes) -> str | None:
     return None if _CONTROL_CHARS.search(text) else text
 
 
-def _compare_file(
-    name: str, before: Path | None, after: Path | None
+def compare_file(
+    name: str,
+    before: Path | None,
+    after: Path | None,
+    keep: Callable[[str], str] = lambda text: text,
 ) -> tuple[dict[str, Any] | None, bool]:
-    """(the entry of the file, or None when it is the same; whether hunks were left out)."""
+    """(the entry of the file, or None when it is the same; whether hunks were left out).
+    `keep` picks the part of the text that is compared."""
     if before is None:
         return {"file": name, "status": "added"}, False
     if after is None:
@@ -318,7 +329,7 @@ def _compare_file(
     text_before, text_after = _text_of(data_before), _text_of(data_after)
     if text_before is None or text_after is None:
         return {"file": name, "status": "changed", "notText": True}, False
-    a, b = normalize(name, text_before), normalize(name, text_after)
+    a, b = normalize(name, keep(text_before)), normalize(name, keep(text_after))
     if a == b:
         return None, False
     head, tail = _common_ends(a, b)
@@ -357,7 +368,7 @@ def compare_setups(baseline: Path, current: Path) -> dict[str, Any]:
     differing: list[dict[str, Any]] = []
     truncated = False
     for name in names:
-        entry, cut = _compare_file(name, before.get(name), after.get(name))
+        entry, cut = compare_file(name, before.get(name), after.get(name))
         if entry is not None:
             differing.append(entry)
         truncated = truncated or cut

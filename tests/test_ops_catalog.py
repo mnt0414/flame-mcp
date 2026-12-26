@@ -28,7 +28,7 @@ from flame_mcp.registry import Registry, sample_selector_for
 from flame_mcp.server import create_server
 from flame_mcp.types import NO_DEFAULT, SelectorKind
 
-REGISTERED_OP_COUNT = 112
+REGISTERED_OP_COUNT = 122
 """The number of registered ops: the one place that counts them. Other tests import it."""
 PROJECTED_BUDGET_SHARE = 0.8
 LISTING_KEYS = {"name", "category", "effect", "undo", "summary", "params", "accepts"}
@@ -113,10 +113,20 @@ EXPECTED_OP_NAMES = {
     "node.save_setup",
     "node.load_setup",
     "node.edit_setup",
+    "node.write_channels",
+    "action.write_shape",
+    "action.set_hidden",
+    "action.set_inverted",
     "node.read_setup",
+    "node.read_channels",
+    "action.read_shape",
     "action.list_nodes",
     "action.create_node",
     "action.connect",
+    "action.disconnect",
+    "action.delete_node",
+    "action.add_media",
+    "action.import_fbx",
     "action.get_attributes",
     "action.set_attributes",
     "render.plan",
@@ -185,8 +195,16 @@ WRITE_OP_NAMES = {
     "node.save_setup",
     "node.load_setup",
     "node.edit_setup",
+    "node.write_channels",
+    "action.write_shape",
+    "action.set_hidden",
+    "action.set_inverted",
     "action.create_node",
     "action.connect",
+    "action.disconnect",
+    "action.delete_node",
+    "action.add_media",
+    "action.import_fbx",
     "action.set_attributes",
     "batch.create_reel",
     "batch.create_shelf_reel",
@@ -456,7 +474,9 @@ def test_a_category_listing_is_compact_too(run_dir: Path) -> None:
                     "node.save_setup",
                     "node.load_setup",
                     "node.edit_setup",
+                    "node.write_channels",
                     "node.read_setup",
+                    "node.read_channels",
                 }
                 for entry in env["result"]["operations"]:
                     assert LISTING_KEYS <= set(entry), entry["name"]
@@ -490,6 +510,7 @@ def test_the_render_category_is_listed_with_its_three_ops(run_dir: Path) -> None
                 )
                 assert rows["render.batch"]["params"] == [
                     "target*",
+                    "nodes",
                     "timeout_s",
                     "max_frames",
                     "allow_default_path",

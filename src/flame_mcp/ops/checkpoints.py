@@ -22,10 +22,8 @@ from typing import Any
 from flame_mcp import selectors, setup_compare
 from flame_mcp.checkpointed import RESTORE_SIDE_EFFECTS
 from flame_mcp.checkpoints import (
-    BASE_ARG,
     BATCH_KIND,
     DEFAULT_FINGERPRINT_SECTIONS,
-    DIR_ARG,
     FINGERPRINT_SECTIONS,
     FX_ARG,
     REELS_ARG,
@@ -46,6 +44,7 @@ from flame_mcp.ops._common import (
 from flame_mcp.registry import Registry
 from flame_mcp.restore import restore_checkpoint, run_load_setup
 from flame_mcp.runtime import ServerContext
+from flame_mcp.saved_read import BASE_ARG, DIR_ARG
 from flame_mcp.timeline_purge import (
     DEFAULT_OLDER_THAN_DAYS,
     MAX_GROUPS,

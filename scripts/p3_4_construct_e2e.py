@@ -29,7 +29,8 @@ shows a sequence just made.
 Stages (material: scripts/make_p2_media.sh; every case is a fresh sequence made by `make_s`)
   o  timeline.overwrite: lands at the absolute frame, after the end a Gap is left, the result's
      layout equals what transport reads, the journal, a revert puts the fingerprint back, refusals
-     (a source that is not a clip, a track that is not there, a negative frame, a library copy).
+     (a source that is not a clip, a track that is not there, a negative frame, a library copy);
+     a clip put exactly over a coloured segment keeps the colour.
   i  timeline.insert: what follows moves, the other track does not, inside a segment splits it,
      a revert, a version that is not there is refused.
   k  timeline.cut: a track cut, a whole-sequence cut, reverts, refusals (the first frame of a

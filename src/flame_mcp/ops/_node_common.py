@@ -20,7 +20,9 @@ CHECKPOINTED_NODE_NOTE: Final[str] = (
     "journaled). The fingerprint -- and so `changed` and that comparison -- covers node names, "
     "types, wiring and the inner nodes (names and types) of Action / Image / GMask Tracer "
     "nodes; it does NOT see attribute values, positions, links between inner nodes, reels, "
-    "shelf reels or iterations, so `changed` reads false for a change made only of those. "
+    "shelf reels or iterations, so `changed` reads false for a change made only of those, and "
+    "journal.revert also takes back, without a word, such a change made by somebody after the "
+    "call. "
     "Native Undo is not used. "
     "In plan.run the step is bundled: the plan is one checkpointed write on the group, so the "
     "step takes no checkpoint of its own and journal.revert(group) of the plan is one restore. "
@@ -100,6 +102,27 @@ def read_inner(rt: Any, selector: SelectorMap, role: str) -> tuple[Refusal | Non
         return refusal_from(env, f"{role} could not be found"), {}
     result = env.get("result")
     return None, dict(result) if isinstance(result, dict) else {}
+
+
+def not_current_refusal(rt: Any, batch_selector: SelectorMap, does: str) -> Refusal | None:
+    """Why the Batch group cannot take a write that Flame `does` only in the current group."""
+    env = rt.do("batch.info", {"target": dict(batch_selector)})
+    if env.get("ok") is not True:
+        return refusal_from(env, "the group could not be read")
+    info = env.get("result") or {}
+    if info.get("isCurrent") is True:
+        return None
+    if info.get("isCurrent") is False:
+        why = "the node's Batch group is not the current one"
+    else:
+        why = "it could not be told whether the node's Batch group is the current one"
+    return Refusal(
+        "PRECONDITION_UNMET",
+        f"nothing was run: {why}. Flame {does} only in the current Batch group: make the group "
+        "current in Flame (no op does that; a group that was just made is the current one), "
+        "then call this again.",
+        result={"ran": False, "group": {"name": info.get("name"), "uid": info.get("uid")}},
+    )
 
 
 NODE_LIST_PAGE: Final[int] = 500

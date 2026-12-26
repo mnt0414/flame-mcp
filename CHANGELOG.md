@@ -2,6 +2,42 @@
 
 All notable changes to flame-mcp are recorded here.
 
+## 0.6.0
+
+122 operations in 13 categories, 10 more than in 0.5.1. The assistant can now work on what is inside a Batch node: the values, keyframes, menus and colour curves, the points of a GMask, and the inner nodes of an Action. `render.batch` can render only the nodes you name, and replacing a segment keeps its colour.
+
+The bridge did not change. To update from 0.5.1, install the server again and restart your MCP client (see [Update](https://github.com/mnt0414/flame-mcp#update) in the README).
+
+**What these operations do not cover:** Matte Blend and Colour Blend nodes can be read but not written, no operation runs Flame's trackers, and keyframes in Timeline FX can't be edited.
+
+### Added
+
+- `node.read_channels`: reads the named channels of a Batch node, or of one inner node of an Action or GMask Tracer, from its saved setup: the value, and with `keys` the keyframes and their handles. `innerNodes` says how many channels of each inner node are animated. `place` tells channels of one name apart, and `settings=true` adds the switches and the numbers of menu entries.
+- `action.read_shape`: reads the points of a GMask inside an Action or GMask Tracer, with its soft edge (`gradient`), says whether it is inverted, open or has settings that no op writes, and with `keyed_shapes=true` the shape at each keyed frame.
+- `node.write_channels`: sets channels of a Batch node that saves them itself, such as `master/gain` of a Colour Correct, or of one inner node of an Action or GMask Tracer, such as the position of an Axis: a constant, a list of `[frame, value]` keys, or a scale and an offset on what is there. For a node's own setup it also takes the `place` of a channel whose name repeats, the parameters of a Matchbox and of an OFX plugin, switches and menu entries, and the points of a colour curve. The setup is saved, edited, loaded and read back, behind a checkpoint that `journal.revert` restores. If the node changed in Flame in between, nothing is written (`CONFLICT`).
+- Menu entries by title: `node.read_channels` with `settings=true` gives the title of the entry (`option`) beside its number, and all the entries (`options`) when `names` asks for the setting; `node.write_channels` takes `{"option": "Screen"}` in place of the number. The titles are read from the installed Flame and cover 61 settings of 18 node types, such as the blend mode of a Comp. The menus of the Matchbox shaders that come with Flame and of OFX plugins have no titles, and are written by number.
+- `node.write_channels` refuses the places of a setup that hold no value, such as the heading of a group of channels, before anything is sent to Flame. `writeNote` in `node.read_channels` marks them.
+- `action.write_shape`: sets the points of a GMask inside an Action or GMask Tracer: one shape, or one for each keyed frame, with corners or Bezier tangents. A mask that already has points is refused unless `overwrite=true`, and then keeps its number of points. `gradient` sets the soft edge of the mask. It runs like `node.write_channels`, behind a checkpoint.
+- `action.set_hidden`: hides or shows an inner node of an Action or GMask Tracer, such as a GMask, which is then left out of the matte. `node.read_channels` says in `innerNodes` which nodes are hidden.
+- `action.set_inverted`: inverts a GMask inside an Action or GMask Tracer, or undoes that.
+- `action.disconnect` and `action.delete_node`: cut one link between two inner nodes of an Action, and delete an inner node. `result.orphaned` names the children the deleted node leaves.
+- `action.add_media`: adds a media layer to an Action: the media node, and a Surface with its Axis. It takes a name for the media node. The Batch group has to be the current one.
+- `action.import_fbx`: imports the cameras, lights and models of an FBX file into an Action. The Batch group has to be the current one.
+- `render.batch` and `render.plan` take `nodes`: the Write File and Render nodes to render. The other output nodes are bypassed while the render runs and put back at its end, also when it fails; `result.temporaryBypass` says so for each. `render.plan` with `nodes` lists both and changes nothing. A named node that is bypassed, or has no input, is refused. If Flame's answer is lost, `journal.check` says whether a bypass is still on, and `journal.revert` takes it off.
+
+### Fixed
+
+- `node.save_setup` no longer ends in an error for a GMask Tracer whose files were all written; `result.path` is the `.mask_node` file.
+- `node.load_setup` and `node.edit_setup` list the connections the load cut in `result.connectionsLost`, with a `degraded` note. Loading the file of another node can cut the node's connections, and until now the answer was `noChange: true`.
+- `segment.replace` and `timeline.overwrite` keep the segment's colour. Flame clears it in `segment.replace` with `mode="media_and_fx"` and in `timeline.overwrite`; the colour is now written back, and `result.colour` says what was done. If the write fails, the call is still ok, `degraded` says why, and `result.colour.putBack` is the call that puts the colour back. `timeline.overwrite` does this only when the clip covers exactly one segment that was there; otherwise it lists the segments that had a colour or a comment in `result.markedBefore`.
+
+### Changed
+
+- `action.create_node` also returns `links`, the links Flame made with the new node.
+- `action.list_nodes` also returns `links`, every link between inner nodes with its type, and `mediaNodes`, the names of the Action's media nodes.
+- `timeline.overwrite` says in `degraded` when Flame cleared a comment, and gives its text in `result.clearedComment` or `result.markedBefore`. The comment is not written back.
+- A second `render.batch` that arrives while one runs is refused instead of waiting for its turn.
+
 ## 0.5.1
 
 112 operations in 13 categories, as in 0.5.0. This release mostly corrects answers: `timeline.overwrite` and `timeline.insert` no longer report a clip that landed as asked as a partial failure, `desktop.move` no longer reports a copy as a move, and `render.batch` says why Flame refused a render.

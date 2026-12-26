@@ -81,6 +81,11 @@ p5_plan_batch|standard|p3|yes|no|no|-|setup, stages b, a, n, z
 p107_plan_loop|standard|p3|yes|no|no|-|setup, stages r, f, w, s, x, z
 p5_setup_edit|standard|p3|yes|no|no|-|setup, stages c, p, n, z
 p6_list_all|standard|p3|yes|no|no|-|setup, stages l, z
+p7_write_channels|standard|p3|yes|no|no|-|setup, stages t, a, l, z
+p7_write_shape|standard|p3|yes|no|no|-|setup, stages s, k, r, z
+p7_action_edit|standard|p3|yes|no|no|-|setup, stages m, g, d, f, n, z
+p7_node_channels|standard|p3|yes|no|no|-|setup, stages c, r, t, p, z
+p120_render_nodes|standard|p3|yes|no|no|-|setup, stages n, s, r, f, c, t, l, z
 w3_timewarp|standard|p3|yes|no|no|FLAME_MCP_W3_SETUP=|setup, stages t, r, n, i, z
 EOF
 }

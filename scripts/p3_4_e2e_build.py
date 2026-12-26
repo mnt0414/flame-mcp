@@ -23,7 +23,7 @@ sys.path.insert(0, str(SCRIPTS_DIR.parent / "src"))
 from p1_mcp_e2e import _result_of  # noqa: E402
 from p2_2a_journal_e2e import Ctx, rec, server_session  # noqa: E402
 from p2_4_common import observe  # noqa: E402
-from p3_2a_e2e_common import copy_into  # noqa: E402
+from p3_2a_e2e_common import copy_into, seg_at  # noqa: E402
 from p3_4_e2e_common import (  # noqa: E402
     err_text,
     expect_error,
@@ -212,6 +212,26 @@ async def overwrite_renamed_clip(session: Any, ctx: Ctx, case: dict[str, Any]) -
         placement=placement,
         # the case the op was fixed for: false means that Flame gave the segment the new name
         media_name_kept=placement.get("foundName") != name,
+    )
+    await overwrite_keeps_the_colour(session, ctx, case)
+
+
+async def overwrite_keeps_the_colour(session: Any, ctx: Ctx, case: dict[str, Any]) -> None:
+    """The renamed clip lies at 30: the clip itself, as long, takes its place and its colour."""
+    segment = seg_at(sel(case["wt"]), 0, 30)
+    args = {"target": segment, "values": {"colour_label": "Red"}}
+    coloured = await run_call(session, ctx, "o_set_colour", args)
+    env = await put(session, ctx, "o_overwrite", case["wt"], 30)
+    args = {"target": segment, "keys": ["colour_label"]}
+    read = await run_call(session, ctx, "o_read_colour", args)
+    now = (_result_of(read).get("attributes") or {}).get("colour_label")
+    rec(
+        ctx,
+        "o11_an_overwrite_of_exactly_one_segment_keeps_its_colour",
+        coloured.get("ok") is True and env.get("ok") is True and now == {"value": "Red"},
+        error=env.get("error"),
+        colour=_result_of(env).get("colour"),
+        read=now,
     )
 
 

@@ -721,6 +721,21 @@ def test_save_setup_of_a_render_node_names_the_output_node_file_as_the_main_one(
     assert result["size"] == os.path.getsize(result["path"])
 
 
+def test_save_setup_of_a_gmask_tracer_names_the_mask_node_file_as_the_main_one(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def save(self: PyNode, path: str) -> bool:
+        for suffix in (".mask", ".mask.0.comp", ".mask_node"):
+            Path(path + suffix).write_text("x")
+        return True
+
+    monkeypatch.setattr(PyNode, "save_node_setup", save)
+    node(rig, "exposure1").type = FakeAttr("GMask Tracer")
+    env = rig.do("node.save_setup", {"target": EXPO, "path": str(tmp_path / "tr")})
+    assert env["ok"] is True, env
+    assert env["result"]["extension"] == ".mask_node" and len(env["result"]["files"]) == 3
+
+
 def test_the_main_file_of_a_several_file_save_loads_into_the_same_node(
     rig: Rig, tmp_path: Path
 ) -> None:
@@ -843,6 +858,35 @@ def test_load_setup_of_a_setup_the_node_already_matches_says_no_change(
     env = rig.do("node.load_setup", {"target": EXPO, "path": path})
     assert env["ok"] is True and env["result"]["noChange"] is True
     assert env["result"]["changed"] == {} and env["result"]["changedKeys"] == []
+
+
+def test_load_setup_says_which_connections_the_load_cut(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = saved_setup(rig, tmp_path)
+    wired = node(rig, "exposure1")
+    wired._sockets["output"] = {"Result": ["blur1", "comp1"]}
+
+    def load(self: PyNode, _path: str) -> bool:
+        wired._sockets["output"] = {"Result": ["comp1"]}
+        return True
+
+    monkeypatch.setattr(PyNode, "load_node_setup", load)
+    env = rig.do("node.load_setup", {"target": EXPO, "path": path})
+    assert env["ok"] is True, env
+    assert env["result"]["connectionsLost"] == [
+        {"side": "output", "socket": "Result", "node": "blur1"}
+    ]
+    assert env["result"]["connectionsGained"] == [] and env["result"]["noChange"] is False
+    assert "node.connect" in env["degraded"][0]
+
+
+def test_load_setup_says_when_the_connections_could_not_be_read(rig: Rig, tmp_path: Path) -> None:
+    path = saved_setup(rig, tmp_path)
+    node(rig, "exposure1").sockets_error = RuntimeError("no sockets")
+    env = rig.do("node.load_setup", {"target": EXPO, "path": path})
+    assert env["result"]["connectionsLost"] is None and env["result"]["noChange"] is None
+    assert "could not be read" in env["degraded"][0]
 
 
 def test_load_setup_of_a_path_that_is_not_there_is_refused_on_this_side_first(

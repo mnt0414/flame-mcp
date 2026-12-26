@@ -311,6 +311,9 @@ async def slip_revert(session: Any, ctx: Ctx) -> None:
 # -- r: segment.replace
 
 
+COLOUR = "Red"
+
+
 async def replace_target(
     ctx: Ctx, tag: str, clip: str = "p2_src_tc1h", fx: bool = False
 ) -> dict[str, Any] | None:
@@ -470,6 +473,9 @@ async def stage_r(ctx: Ctx) -> None:
             if case is None:
                 continue
             fx_before = await tx_fx(ctx, case["wt"], 0, case["fxRin"])
+            segment = seg_at(sel(case["wt"]), 0, case["fxRin"])
+            args = {"target": segment, "values": {"colour_label": COLOUR}}
+            coloured = await run_call(session, ctx, "r_set_colour", args)
             extra = {"mode": mode} if mode else {}
             env = await replace_call(
                 session, ctx, call_id, case, clips["clip1"], on_fx=True, **extra
@@ -486,6 +492,17 @@ async def stage_r(ctx: Ctx) -> None:
                 result=res.get("effects"),
                 transportBefore=fx_index_order(fx_before),
                 transportAfter=fx_index_order(fx_after),
+            )
+            args = {"target": segment, "keys": ["colour_label"]}
+            read = await run_call(session, ctx, "r_read_colour", args)
+            now = (_result_of(read).get("attributes") or {}).get("colour_label")
+            rec(
+                ctx,
+                f"{tag}_the_segment_keeps_its_colour",
+                coloured.get("ok") is True and now == {"value": COLOUR},
+                colour=res.get("colour"),
+                read=now,
+                degraded=env.get("degraded"),
             )
             observe(
                 ctx,

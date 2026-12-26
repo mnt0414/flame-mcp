@@ -1,9 +1,8 @@
 """`action` category: the inner nodes of an Action / Image / GMask Tracer node of a Batch
 group. The Action node is addressed by a `node` selector, an inner node by an `action_node`
 selector (the Action node's selector plus the inner node's name). Inner nodes are
-created with `create_node` and linked with `connect_nodes`; no delete API for PyCoNode was found,
-so no op removes an inner node -- a `journal.revert` of a create restores the group from its
-checkpoint instead.
+created with `create_node` and linked with `connect_nodes`; the ops that cut a link, delete an inner
+node, add a media layer or import a scene are in `ops/action_edit.py`.
 
 Writes run behind an automatic checkpoint (`CheckpointSpec`, `checkpointed.py`); `get_attributes` /
 `set_attributes` are the generic attribute ops (`ops/_attributes.py`)."""
@@ -64,7 +63,7 @@ DEFAULT_LINK_TYPE = "Default"
 def _list_to_python(args: Mapping[str, Any]) -> str:
     return build_source(
         selectors.resolve_code(args["target"], "target"),
-        "_result = _action_list(target__batch, target)",
+        "_result = _ae_describe(target__batch, target)",
     )
 
 
@@ -108,7 +107,7 @@ def _connect_to_python(args: Mapping[str, Any]) -> str:
     )
 
 
-def _connect_precheck(args: Mapping[str, Any], policy: Any) -> Refusal | None:
+def link_type_precheck(args: Mapping[str, Any], policy: Any) -> Refusal | None:
     link = args.get("link_type", DEFAULT_LINK_TYPE)
     if isinstance(link, str) and link.lower() in ACTION_LINK_TYPES:
         return None
@@ -118,7 +117,7 @@ def _connect_precheck(args: Mapping[str, Any], policy: Any) -> Refusal | None:
     )
 
 
-def _connect_check(rt: Any, args: Mapping[str, Any]) -> Refusal | None:
+def connect_check(rt: Any, args: Mapping[str, Any]) -> Refusal | None:
     refusal, parent = read_inner(rt, args["parent"], "the parent inner node")
     if refusal is not None:
         return refusal
@@ -159,7 +158,9 @@ def register(registry: Registry) -> None:
             description=(
                 f"Describe an {ACTION_NODE_KINDS} node's inside: `nodes` (every inner node's "
                 "name, pyType and type), `nodeTypes` (what action.create_node can make), "
-                "`mediaLayers` and `outputTypes`. Any other kind of node is SELECTOR_TYPE. "
+                "`mediaLayers` and `outputTypes`, `mediaNodes` (the names of the media nodes the "
+                "Batch group holds for this Action), and `links` ([{parent, child, linkType}], "
+                "every link between inner nodes). Any other kind of node is SELECTOR_TYPE. "
                 "A default Action holds Default and Perspective; `unreadable` lists a field "
                 "this kind of node does not have (an Image node has no output types)."
             ),
@@ -172,6 +173,8 @@ def register(registry: Registry) -> None:
                 "PyActionNode.node_types",
                 "PyActionNode.media_layers",
                 "PyActionNode.output_types",
+                "PyActionNode.media_nodes",
+                "PyCoNode.parents",
                 "PyBatch.nodes",
             ),
         )
@@ -187,15 +190,19 @@ def register(registry: Registry) -> None:
                 "create_node). `type` is matched against action.list_nodes' nodeTypes "
                 "ignoring case and passed on as the listed spelling (result.requestedType and "
                 "result.canonicalType); no match, or several, is refused up front. Flame can "
-                "add more than the requested node: a 3D Path comes with an `axis`. The inner nodes "
+                "add more than the requested node: a 3D Path and a GMask come with an `axis`. It "
+                "can also link them under a node that is there: the Axis of a new GMask came under "
+                "the Surface made just before (result.links; cut one with action.disconnect). "
+                "A GMask in an Action cuts its shape out of the layers, with or without a link. "
+                "The inner nodes "
                 "are read back: result.created is the "
                 "node the call returned, result.added every new inner node, alsoAdded the "
                 "ones Flame added on its own, nodesBefore / nodesAfter the names. No new inner "
                 "node is SILENT_NOOP; several new inner nodes while the node the call returned "
                 "is none of them is FLAME_API_ERROR with a message starting `partial:`; one new "
                 "inner node while the returned one is not it is ok with a note in `degraded`. "
-                "This server has no op to delete an inner node: journal.revert removes "
-                "what this call added. " + CHECKPOINTED_NODE_NOTE + "Undo: checkpoint -- "
+                + CHECKPOINTED_NODE_NOTE
+                + "Undo: checkpoint -- "
                 "journal.revert removes the new inner nodes (the fingerprint sees inner node "
                 "names and types)."
             ),
@@ -275,12 +282,12 @@ def register(registry: Registry) -> None:
             ),
             accepts=("action_node",),
             to_python=_connect_to_python,
-            precheck=_connect_precheck,
+            precheck=link_type_precheck,
             checkpoint=CheckpointSpec(
                 batch_arg="parent",
                 group_selector=lambda a: batch_of_action_node(a["parent"]),
                 rebind=rebind_params(rebind_action_node, "parent", "child"),
-                check=_connect_check,
+                check=connect_check,
             ),
             requires=(
                 "PyActionNode.connect_nodes",

@@ -440,10 +440,22 @@ def test_set_attributes_of_an_inner_node_of_a_node_that_is_not_an_action_is_sele
     assert env["errorCode"] == "SELECTOR_TYPE"
 
 
-def test_the_action_node_selector_is_taken_by_exactly_the_action_ops(rig: Rig) -> None:
+def test_the_action_node_selector_is_taken_by_the_action_ops_and_the_channel_read(rig: Rig) -> None:
     kinds: SelectorKind = "action_node"
     accepting = sorted(op.name for op in rig.registry.list_ops() if kinds in op.accepts)
-    assert accepting == ["action.connect", "action.get_attributes", "action.set_attributes"]
+    assert accepting == [
+        "action.connect",
+        "action.delete_node",
+        "action.disconnect",
+        "action.get_attributes",
+        "action.read_shape",
+        "action.set_attributes",
+        "action.set_hidden",
+        "action.set_inverted",
+        "action.write_shape",
+        "node.read_channels",
+        "node.write_channels",
+    ]
 
 
 def test_the_write_ops_of_the_category_are_in_the_journal_as_such(rig: Rig) -> None:

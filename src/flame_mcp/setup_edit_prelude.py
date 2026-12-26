@@ -503,6 +503,11 @@ def _se_node_after_write(batch, node, values, out, edited, edited_text):
     out['loadReturned'] = loaded['loadReturned']
     out['changedKeys'] = loaded['changedKeys']
     out['noChange'] = loaded['noChange']
+    for key in ('connectionsLost', 'connectionsGained'):
+        out[key] = loaded[key]
+    link_notes = loaded.get('degradedNotes', [])
+    if len(link_notes) > 0:
+        out['degradedNotes'] = list(link_notes)
     if loaded['error'] is not None:
         return _te_fail(out, loaded['errorCode'] or 'FLAME_API_ERROR', loaded['error'])
     fresh = _se_node_again(batch, node, index, len(nodes_before))
@@ -532,6 +537,8 @@ def _se_node_after_write(batch, node, values, out, edited, edited_text):
     for ext in companions:
         back = back.replace('readback.' + ext, 'original.' + ext)
     _se_judge(out, values, edited_text, back)
+    if len(link_notes) > 0 and out.get('degradedNotes') != link_notes:
+        out['degradedNotes'] = list(link_notes) + out['degradedNotes']
     if len(originals) > 0:
         out['otherFilesChanged'] = _se_files_changed(originals, companions)
     out['node'] = _node_row(fresh, _name_counts(_node_names(batch)))

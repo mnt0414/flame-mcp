@@ -852,10 +852,22 @@ def test_set_attributes_rejects_unknown_params_and_wrong_selector_kinds() -> Non
     assert not not_object.ok
 
 
-def test_action_node_selector_is_accepted_only_by_the_action_category() -> None:
+def test_action_node_selector_is_accepted_by_the_action_ops_and_the_channel_read() -> None:
     registry = make_registry()
     accepting = sorted(op.name for op in registry.list_ops() if "action_node" in op.accepts)
-    assert accepting == ["action.connect", "action.get_attributes", "action.set_attributes"]
+    assert accepting == [
+        "action.connect",
+        "action.delete_node",
+        "action.disconnect",
+        "action.get_attributes",
+        "action.read_shape",
+        "action.set_attributes",
+        "action.set_hidden",
+        "action.set_inverted",
+        "action.write_shape",
+        "node.read_channels",
+        "node.write_channels",
+    ]
 
 
 def test_every_revert_selector_is_accepted_by_the_op_that_returned_it() -> None:

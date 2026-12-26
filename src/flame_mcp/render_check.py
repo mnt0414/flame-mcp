@@ -21,6 +21,7 @@ from flame_mcp.journal import (
 )
 from flame_mcp.journal_records import CheckRecord, PolledRecord
 from flame_mcp.render_files import OutputSpec, Stat, list_directory, spec_frames_present
+from flame_mcp.render_nodes import BYPASS_KEY, check_bypass, left_note
 from flame_mcp.render_run import frames_verdict, judge_render
 from flame_mcp.transport import BridgeProtocolError, BridgeResult, UnknownHandleError
 from flame_mcp.write_run import BRIDGE_BUSY_CODES, BRIDGE_BUSY_NOTE
@@ -125,7 +126,8 @@ def _clip_total(reels: Any) -> dict[tuple[str, str], int]:
 
 def _reels_grew(before: Any, now: Any) -> bool:
     """A reel gained clips since `before`. A reel that was in `before` without a count (its clips
-    could not be read) is no evidence either way; a reel not in `before` at all counts from 0."""
+    could not be read) is no evidence either way; a reel not in `before` at all counts from 0
+    (`now` holds only reels that a render of the same nodes can write to)."""
     old = _clip_total(before)
     unread = {
         (str(row.get("kind")), str(row.get("name")))
@@ -135,6 +137,17 @@ def _reels_grew(before: Any, now: Any) -> bool:
     return any(
         count > old.get(key, 0) for key, count in _clip_total(now).items() if key not in unread
     )
+
+
+def _known_reels(before: Any, now: Any) -> list[Any]:
+    """The reels of `now` that are in `before`, and the group's own: for a render of named nodes,
+    a Desktop reel that is only the destination of another node says nothing about it."""
+    known = {(row.get("kind"), row.get("name")) for row in before or []}
+    return [
+        row
+        for row in now or []
+        if row.get("kind") != "desktop" or (row.get("kind"), row.get("name")) in known
+    ]
 
 
 def _unknown_entry(
@@ -159,6 +172,7 @@ def _append_check(
     export_outcome: dict[str, Any] | None = None,
     still_outcome: dict[str, Any] | None = None,
     flame: dict[str, Any] | None = None,
+    temporary_bypass: list[dict[str, Any]] | None = None,
 ) -> None:
     check: CheckRecord = {
         "type": "check",
@@ -180,8 +194,23 @@ def _append_check(
         check["stillOutcome"] = still_outcome
     if flame is not None:
         check["flame"] = flame
+    if temporary_bypass is not None:
+        check["temporaryBypass"] = temporary_bypass
     ctx.journal.append(check)
     ctx.guard.release(view.id)
+
+
+def _note_bypass(
+    entry: dict[str, Any], rows: list[dict[str, Any]] | None
+) -> list[dict[str, Any]] | None:
+    """Puts what became of the temporary bypass into the entry; returns `rows`."""
+    if rows is not None:
+        entry[BYPASS_KEY] = rows
+    note = left_note(rows)
+    if note is not None:
+        note = f"{note}: journal.revert of this group takes it off"
+        entry["detail"] = f"{entry['detail']}. {note}" if entry.get("detail") else note
+    return rows
 
 
 def verdict_after_run(*, ok: bool, code: str | None, wrote_part: bool) -> str:
@@ -263,6 +292,7 @@ def _check_with_result(
         basis="handle",
         render_outcome=outcome,
         flame=flame_saved,
+        temporary_bypass=_note_bypass(entry, check_bypass(view, polled=polled, nodes=None)),
     )
     return entry
 
@@ -284,6 +314,7 @@ def _check_by_disk(
     (measured: 8 s apart) -- so the entry says `basis: "disk"`."""
     intent = view.intent
     env = ctx.do("render.plan", {"target": intent.get("target") or {}})
+    chosen = BYPASS_KEY in intent
     group_found = True
     if env.get("ok") is not True:
         if env.get("errorCode") != _NOT_FOUND_CODE:
@@ -295,6 +326,8 @@ def _check_by_disk(
     notes = [_DISK_NOTE] if reason is None else [reason, _DISK_NOTE]
     if verdict is None:
         current_reels = (env.get("result") or {}).get("reels") if group_found else None
+        if chosen:
+            current_reels = _known_reels(intent.get("reelsBefore"), current_reels)
         if not group_found:
             verdict = "diverged"
             notes.append("the Batch group was not found and the render had no files to look for")
@@ -316,7 +349,16 @@ def _check_by_disk(
     entry["detail"] = ". ".join(notes)
     if not group_found:
         entry["groupFound"] = False
-    _append_check(ctx, view, verdict, per_key, current, basis="disk")
+    nodes = (env.get("result") or {}).get("nodes") if group_found else None
+    _append_check(
+        ctx,
+        view,
+        verdict,
+        per_key,
+        current,
+        basis="disk",
+        temporary_bypass=_note_bypass(entry, check_bypass(view, polled=None, nodes=nodes)),
+    )
     return entry
 
 
