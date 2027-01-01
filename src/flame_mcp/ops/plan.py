@@ -29,7 +29,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Final
 
 from flame_mcp import plan_bundle, plan_refs
-from flame_mcp.checkpointed import CheckpointedRun
+from flame_mcp.checkpointed import CheckpointedRun, type_change_info
 from flame_mcp.checkpoints import BATCH_KIND, TIMELINE_KIND
 from flame_mcp.errors import as_error_code
 from flame_mcp.journal import new_id
@@ -220,6 +220,8 @@ def _bundle_result(
     )
     if detail in ("summary", MIXED_DETAIL):
         del info["resolved"]
+    if facts.type_change is not None:
+        info["typeChanged"] = type_change_info(facts.type_change)
     if facts.after_error is not None:
         info["fingerprintAfterError"] = facts.after_error
     if facts.journal_error is not None:
@@ -444,7 +446,9 @@ def register(registry: Registry) -> None:
                 "overrides): it also brings back the plan's segment.set_attributes steps, which "
                 "are not written back value by value. The restored sequence has a new uid and "
                 "wiretap id and is at the end of its reel. result.timeline = {target, checkpoint, "
-                "stash, fingerprintBefore, fingerprintAfter, changed, resolved, note}. A plan "
+                "stash, fingerprintBefore, fingerprintAfter, changed, resolved, note}, plus "
+                "typeChanged {before, after, note} when the sequence / clip is of another type "
+                "afterwards. A plan "
                 "that stopped before any write ran (its first write step's own check refused "
                 "it) is not revertible (PRECONDITION_UNMET). A write "
                 "step that ends without an answer stops the plan as above, and journal.check "

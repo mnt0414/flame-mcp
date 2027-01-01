@@ -227,7 +227,8 @@ def test_paging_slices_the_fixed_order() -> None:
     assert (second["offset"], second["shown"], second["truncated"]) == (8, 8, True)
     assert (third["shown"], third["truncated"]) == (5, False)
     assert shape(first) + shape(second) + shape(third) == FULL_ORDER
-    assert "stoppedEarly" not in first and "nextOffset" not in first
+    assert "stoppedEarly" not in first
+    assert (first["nextOffset"], second["nextOffset"]) == (8, 16) and "nextOffset" not in third
 
 
 def test_a_closed_library_is_listed_empty_and_named_without_being_opened(

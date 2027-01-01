@@ -48,6 +48,8 @@ DESCRIPTION_FILE: Final[str] = "xml"
 """The description of a Matchbox shader beside its setup."""
 DESCRIPTION_ARG: Final[str] = "_description"
 """Reserved args key: its text, for `SavedWrite.edit`."""
+FILE_ARG: Final[str] = "_file"
+"""Reserved args key: the extension of the file being edited, for `SavedWrite.edit`."""
 WRITABLE_FILES: Final[tuple[str, ...]] = ("mask", "action")
 """The setup files that hold the inner nodes: a GMask Tracer's and an Action's. The node loads
 `<file>_node`, which reads the one next to it."""
@@ -158,7 +160,8 @@ class SavedWrite:
         try:
             has_one = (workdir / f"{SAVED_BASE}.{DESCRIPTION_FILE}").is_file()
             description = _read(workdir, DESCRIPTION_FILE) if has_one else ""
-            return file, self.edit(_read(workdir, file), {**args, DESCRIPTION_ARG: description})
+            added = {DESCRIPTION_ARG: description, FILE_ARG: file}
+            return file, self.edit(_read(workdir, file), {**args, **added})
         except UnicodeDecodeError:
             what = f"the .{file} file, or the description beside it, is not UTF-8 text"
             raise Refused(what) from None

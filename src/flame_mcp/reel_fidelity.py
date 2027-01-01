@@ -29,6 +29,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from flame_mcp.journal import section_data_of
+
 SCHEMATIC_SECTION = "reels"
 OUTSIDE_SECTIONS = {"shelf_reels": "shelfReels", "iterations": "iterations"}
 """The sections a restore does not bring back, and the result key of their differences."""
@@ -63,7 +65,7 @@ def record_of(checkpoint: Mapping[str, Any]) -> tuple[ReelRecord | None, str | N
     if not all(isinstance(r, dict) and isinstance(r.get("name"), str) for r in rows):
         return None, f"{NO_INVENTORY_REASON} (its reel rows are malformed)"
     fingerprint = checkpoint.get("fingerprintFull")
-    data = checkpoint.get("sectionData")
+    data = section_data_of(checkpoint)
     return ReelRecord(
         rows=[dict(r) for r in rows],
         fingerprint=fingerprint if isinstance(fingerprint, str) else None,

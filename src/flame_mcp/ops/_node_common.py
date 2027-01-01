@@ -24,8 +24,10 @@ CHECKPOINTED_NODE_NOTE: Final[str] = (
     "journal.revert also takes back, without a word, such a change made by somebody after the "
     "call. "
     "Native Undo is not used. "
-    "In plan.run the step is bundled: the plan is one checkpointed write on the group, so the "
-    "step takes no checkpoint of its own and journal.revert(group) of the plan is one restore. "
+    "Each call on its own saves the whole group first, which takes time and disk space every "
+    "time (the saved setups stay until journal.purge_checkpoints with kind='batch'). For several "
+    "writes to one group, put them in one plan.run: the plan is one checkpointed write, saves "
+    "once, and journal.revert(group) of the plan is one restore of all its steps. "
     + RESTORE_SIDE_EFFECTS
     + " "
 )

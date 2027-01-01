@@ -8,11 +8,14 @@ The reading side is `setup_channels`. No Flame here."""
 from __future__ import annotations
 
 import math
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import cached_property
 from itertools import pairwise
 from typing import Any, Final
 
+from flame_mcp import setup_names
 from flame_mcp.setup_channels import Channel, Key, SetupFormatError, is_curve_at, number, parse
 
 MAX_CHANNELS: Final[int] = 100
@@ -37,6 +40,8 @@ RELATIVE_TOLERANCE: Final[float] = 1e-6
 ABSOLUTE_TOLERANCE: Final[float] = 1e-6
 """Flame keeps the numbers in single precision. A frame is compared with `MIN_FRAME_STEP` instead: a
 relative tolerance would take two frames of a group that starts at 108000 for one."""
+NO_CURVE: Final[str] = "it is not a colour curve: it takes a number, keys or a scale"
+NO_VALUE: Final[str] = "it holds no value"
 EXTRAPOLATIONS: Final[tuple[str, ...]] = ("constant", "linear")
 LARGEST: Final[float] = 3.4e38
 """What fits in single precision."""
@@ -225,11 +230,15 @@ def _channel_span(lines: Sequence[str], span: tuple[int, int], name: str) -> tup
         raise SetupFormatError(f"there is no channel {name!r}")
     if len(found) > 1:
         raise SetupFormatError(f"{len(found)} channels are named {name!r}")
-    tab = _indent(lines[found[0]])
-    for end in range(found[0], span[1]):
-        if lines[end].rstrip() == f"{tab}\tEnd":
-            return found[0], end
-    raise SetupFormatError(f"the channel {name!r} has no End")
+    end = _end_of_channel(lines, found[0], span[1])
+    if end is None:
+        raise SetupFormatError(f"the channel {name!r} has no End")
+    return found[0], end
+
+
+def _end_of_channel(lines: Sequence[str], start: int, stop: int) -> int | None:
+    last = f"{_indent(lines[start])}\tEnd"
+    return next((at for at in range(start, stop) if lines[at].rstrip() == last), None)
 
 
 def _indent(line: str) -> str:
@@ -352,39 +361,109 @@ def _new_block(block: Sequence[str], change: OverTime | Points) -> list[str]:
     return [*out, block[-1]]
 
 
+def _own_fields(block: Sequence[str]) -> set[str]:
+    return {_head(line) for line in _split_block(block[1:-1])[0]}
+
+
 def _why_not(own: Collection[str], is_curve: bool, change: Change) -> str | None:
     """`own`: the fields of the channel."""
     if is_curve != isinstance(change, Points):
         if is_curve:
             return "it is a colour curve: give its points"
-        return "it is not a colour curve: it takes a number, keys or a scale"
+        return NO_CURVE
     if isinstance(change, Switch):
         return "it takes a number, keys or a scale"
     why = [reason for field, reason in UNWRITABLE_FIELDS.items() if field in own]
     if "Value" not in own:
-        why.append("it holds no value")
+        why.append(NO_VALUE)
     return " and ".join(why) or None
 
 
-def edit(text: str, inner: str | None, changes: Mapping[str, Change]) -> str:
+class _Writable:
+    """The channels of one node that can be asked for by name. For the refusals only."""
+
+    def __init__(self, lines: Sequence[str], span: tuple[int, int], inner: str | None) -> None:
+        self.lines = lines
+        self.span = span
+        self.inner = inner
+
+    @cached_property
+    def there(self) -> Counter[str]:
+        return Counter(name for _at, name in self._heads())
+
+    @cached_property
+    def curves(self) -> list[str]:
+        return self._names(Points(()))
+
+    @cached_property
+    def channels(self) -> list[str]:
+        """Those with a value over time."""
+        return self._names(Constant(0))
+
+    def _heads(self) -> Iterator[tuple[int, str]]:
+        for at in range(*self.span):
+            if _head(self.lines[at]) == "Channel":
+                yield at, self.lines[at].strip().removeprefix("Channel").strip()
+
+    def _names(self, probe: Change) -> list[str]:
+        out = []
+        for at, name in self._heads():
+            end = _end_of_channel(self.lines, at, self.span[1])
+            if end is None or self.there[name] > 1 or name in REFUSED_CHANNELS:
+                continue
+            is_curve = self.inner is None and is_curve_at(self.lines, at)
+            if _why_not(_own_fields(self.lines[at : end + 1]), is_curve, probe) is None:
+                out.append(name)
+        return out
+
+    def like(self, name: str, change: Change, settings: Collection[str]) -> str:
+        """The names most like `name` that take the change, when there is none of that name."""
+        if self.there[name]:
+            return ""
+        if isinstance(change, Points):
+            return setup_names.did_you_mean(name, self.curves) or setup_names.the_curves(
+                self.curves
+            )
+        names = [] if isinstance(change, Switch) else [*self.channels]
+        names += [] if isinstance(change, Keys | ScaleOffset) else settings
+        return setup_names.did_you_mean(name, names)
+
+    def instead(self, name: str, why: str) -> str:
+        """The channels to give after a refusal of `name`, or nothing."""
+        if why == NO_VALUE:
+            return setup_names.one_inside(n for n in self.channels if n.startswith(f"{name}/"))
+        return setup_names.the_curves(self.curves) if why == NO_CURVE else ""
+
+
+def edit(
+    text: str,
+    inner: str | None,
+    changes: Mapping[str, Change],
+    settings: Collection[str] = (),
+) -> str:
     """`text` with the channels of the inner node changed, or those of a node without inner ones
-    (None). Raises `SetupFormatError` and names every channel that cannot be written."""
+    (None). Raises `SetupFormatError` and names every channel that cannot be written. `settings`:
+    what else the caller takes, to offer when a name is not there."""
     lines = text.split("\n")
     span = (0, len(lines)) if inner is None else inner_span(lines, inner)
     blocks: dict[tuple[int, int], list[str]] = {}
-    problems = []
+    problems: list[str] = []
+    writable = _Writable(lines, span, inner)
     for name, change in changes.items():
+        hints = len(problems) < setup_names.MAX_HINTS
         try:
             start, end = _channel_span(lines, span, name)
         except SetupFormatError as exc:
-            problems.append(str(exc))
+            like = writable.like(name, change, settings) if hints else ""
+            problems.append(f"{exc}{like}")
             continue
         block = lines[start : end + 1]
-        own = {_head(line) for line in _split_block(block[1:-1])[0]}
+        own = _own_fields(block)
         is_curve = inner is None and is_curve_at(lines, start)
         why = _why_not(own, is_curve, change)
         if why is not None:
-            problems.append(f"{name!r} cannot be written: {why}")
+            instead = writable.instead(name, why) if hints else ""
+            problems.append(f"{name!r} cannot be written: {why}{instead}")
         else:
             assert not isinstance(change, Switch)
             blocks[start, end] = _new_block(block, change)

@@ -31,6 +31,13 @@ What it encodes (measured on Flame 2025.2.4):
     that range to the nearest end without an error (58 -> 47, -1 -> 0 on a 48-frame clip), so
     the check runs before the write. Other PyTime attributes (start_time ...) are refused:
     start_time drags current_time along when raised and not when lowered.
+  - `set_value` on `bit_depth` of a Render node ends Flame (SIGSEGV) when the node's Batch group
+    is not the current one, whatever tab is open; loading the node's setup with the same change
+    does not (Flame 2025.2.4 and 2026.2.3; no other attribute tried on a Render node ended
+    Flame, nor did bit_depth of a Write File). `_write_attr` takes that way for a group that is
+    not current. It sets the two tags beside the pixel format to True, as Flame does when the
+    depth changes: a Render whose depth was never changed has them False, reads 8-bit and takes
+    the depth of its input.
   - compare-and-swap: when the server passes `expected` (the values it read a
     moment ago), every key's current value must still equal it, checked after the
     preflight and before the first write; one mismatch means nothing is written and
@@ -390,6 +397,67 @@ _COLOUR_LABEL_HINT = (
 )
 
 
+_RENDER_PIXEL_FORMATS = {
+    '8-bit': '124', '10-bit': '137', '12-bit': '139', '16-bit fp': '143', '32-bit fp': '157',
+}
+
+
+def _render_depth_by_setup(node, depth):
+    import os
+    import re
+    import shutil
+    import tempfile
+    if depth not in _RENDER_PIXEL_FORMATS:
+        raise RuntimeError(
+            'bit_depth was not written: the Batch group is not the current one, and the setup '
+            'value of ' + repr(depth)
+            + ' is not known: make the group current in Flame, then call this again',
+        )
+    edits = {
+        'lut_node': {
+            'LogLinTargetPixelFormat': _RENDER_PIXEL_FORMATS[depth],
+            'LogLinHasBeenActivated': 'True',
+        },
+        'output_node': {'UseLuts': 'True'},
+    }
+    folder = tempfile.mkdtemp(prefix='flame_mcp_depth_')
+    try:
+        stem = os.path.join(folder, 'render')
+        saved = node.save_node_setup(stem)
+        if saved is not True:
+            raise RuntimeError(
+                'bit_depth was not written: save_node_setup returned ' + repr(saved)
+            )
+        for extension in edits:
+            path = stem + '.' + extension
+            with open(path, encoding='utf-8', errors='surrogateescape', newline='') as fh:
+                text = fh.read()
+            for tag in edits[extension]:
+                put = '<' + tag + '>' + edits[extension][tag] + '</' + tag + '>'
+                text, count = re.subn('<' + tag + '>[^<]*</' + tag + '>', put, text)
+                if count != 1:
+                    raise RuntimeError(
+                        'bit_depth was not written: <' + tag + '> is ' + str(count)
+                        + ' times in the saved setup'
+                    )
+            with open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='') as fh:
+                fh.write(text)
+        returned = node.load_node_setup(stem + '.output_node')
+        if returned is not True:
+            raise RuntimeError('load_node_setup returned ' + repr(returned))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _write_attr(obj, key, want, current, group):
+    if group is not None and key == 'bit_depth' and type(obj).__name__ == 'PyRenderNode':
+        if _v(group.uid) != _try(_current_batch_uid):
+            if want != current:
+                _render_depth_by_setup(obj, want)
+            return
+    getattr(obj, key).set_value(want)
+
+
 def _set_attributes(obj, values, group=None, expected=None, restoring=False):
     if not isinstance(values, dict) or len(values) == 0:
         raise _OpError('INVALID_ARGS', 'values must be a non-empty object {attribute: value}')
@@ -428,10 +496,14 @@ def _set_attributes(obj, values, group=None, expected=None, restoring=False):
     if not failed:
         for key, want, current in plan:
             try:
-                getattr(obj, key).set_value(want)
+                _write_attr(obj, key, want, current, group)
                 got = _v(getattr(obj, key))
             except BaseException as exc:
                 failed[key] = 'error: ' + type(exc).__name__ + ': ' + str(exc)
+                got = _try(lambda key=key: _ja(_v(getattr(obj, key))))
+                if got is not None and not _attr_equal(got, before[key]):
+                    after[key] = got
+                    revert_values[key] = before[key]
                 if 'name is already being used' in str(exc):
                     failed[key] += _NAME_IN_USE_HINT
                 if 'colour label does not exist' in str(exc):

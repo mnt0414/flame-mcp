@@ -1,4 +1,5 @@
-"""`journal.purge_checkpoints`, server side.
+"""`journal.purge_checkpoints`, server side: the stashed copies (kind='timeline', the default). The
+saved Batch setups (kind='batch') are in `batch_purge`.
 
 The stash (the checkpoint library, `timeline_checkpoints`) only grows: every Timeline checkpoint,
 every restore's pre-restore copy and every `desktop.delete` leaves a copy in it. This is the one
@@ -30,7 +31,7 @@ from functools import cache
 from typing import TYPE_CHECKING, Any, Final
 
 from flame_mcp import execution
-from flame_mcp.checkpoints import CHECKPOINT_TIMEOUT_S, TIMELINE_KIND, kind_named
+from flame_mcp.checkpoints import BATCH_KIND, CHECKPOINT_TIMEOUT_S, TIMELINE_KIND, kind_named
 from flame_mcp.errors import PARTIAL_PREFIX, as_error_code
 from flame_mcp.execution import raise_on_error_src
 from flame_mcp.journal import VERDICT_UNKNOWN, Index, new_id, now_iso
@@ -148,7 +149,7 @@ def _flame(ctx: ServerContext, args: dict[str, Any]) -> dict[str, Any]:
     return dict(raw) if isinstance(raw, dict) else {}
 
 
-def _parse_ts(value: Any) -> datetime | None:
+def parse_ts(value: Any) -> datetime | None:
     try:
         parsed = datetime.fromisoformat(str(value))
     except ValueError:
@@ -166,11 +167,27 @@ def _stash_uid(record: Mapping[str, Any]) -> str | None:
     return uid if isinstance(uid, str) and uid else None
 
 
-def groups_precheck(args: Mapping[str, Any], policy: Any) -> Refusal | None:
-    """Refuse with INVALID_ARGS a `groups` argument that is not 1 to 50 distinct non-empty strings,
-    or that comes with `older_than_days` (which has no default filled in, so its presence in
-    `args` is the caller's own); nothing is sent to Flame. The type of the array and its elements
-    and ASCII are checked against the schema before this runs."""
+def cutoff_before(days: int) -> datetime:
+    """`days` days ago; the beginning of time when that is before it."""
+    try:
+        return datetime.now(UTC) - timedelta(days=days)
+    except OverflowError:
+        return datetime.min.replace(tzinfo=UTC)
+
+
+def purge_precheck(args: Mapping[str, Any], policy: Any) -> Refusal | None:
+    """Refuse with INVALID_ARGS kind='batch' with less than a day, or a `groups` argument that is
+    not 1 to 50 distinct non-empty strings, or that comes with `older_than_days` (which has no
+    default filled in, so its presence in `args` is the caller's own); nothing is sent to Flame. The
+    type of the array and its elements and ASCII are checked against the schema before this runs."""
+    is_batch = args.get("kind") == BATCH_KIND.name
+    if is_batch and args.get("older_than_days", DEFAULT_OLDER_THAN_DAYS) < 1:
+        return Refusal(
+            "INVALID_ARGS",
+            "`older_than_days` must be at least 1 with kind='batch': a setup of the last day may "
+            "be the undo of a write that is running",
+            result={"ran": False},
+        )
     if "groups" not in args:
         return None
     groups = args["groups"]
@@ -184,6 +201,8 @@ def groups_precheck(args: Mapping[str, Any], policy: Any) -> Refusal | None:
         problems.append(f"`groups` must be 1 to {MAX_GROUPS} journal group ids")
     if "" in groups:
         problems.append("`groups` must hold non-empty strings")
+    if is_batch:
+        problems.append("`groups` cannot be given with kind='batch': choose by `older_than_days`")
     if len(set(groups)) != len(groups):
         problems.append("`groups` must not list a group twice")
     if not problems:
@@ -217,8 +236,8 @@ def check_groups(index: Index, groups: list[str]) -> list[str]:
             "INVALID_ARGS",
             f"nothing was deleted: the journal records no Timeline checkpoint for group(s) "
             f"{listed}. Check the id (journal.list_checkpoints shows each checkpoint's `group`). "
-            "A group that only has a Batch checkpoint is not selectable either: the setup file of "
-            "a Batch checkpoint is not touched by this op",
+            "A group that only has a Batch checkpoint is not selectable either: saved Batch setups "
+            "are chosen by date, with kind='batch'",
             result={"ran": False, "groupsWithoutTimelineCheckpoint": missing},
             hint="Nothing was changed.",
         )
@@ -233,7 +252,7 @@ def _candidates(
     oldest first."""
     found = []
     for record in recorded_timeline_checkpoints(index):
-        ts = _parse_ts(record.get("ts"))
+        ts = parse_ts(record.get("ts"))
         uid = _stash_uid(record)
         if record.get("id") in index.purged or ts is None or uid is None:
             continue
@@ -328,7 +347,7 @@ def purge_token(rows: list[dict[str, Any]], groups: list[str] | None = None) -> 
     return hashlib.sha256(json.dumps(material).encode("utf-8")).hexdigest()[:TOKEN_LENGTH]
 
 
-def _token_refusal(given: Any, current: str, count: int) -> ServerOpError | None:
+def token_refusal(given: Any, current: str, count: int) -> ServerOpError | None:
     if given is None:
         reason = "a real run (dry_run=false) needs the `token` that a dry run returned"
     elif given != current:
@@ -430,14 +449,14 @@ def purge_checkpoints(args: Mapping[str, Any], ctx: ServerContext) -> ServerResu
     days = None if groups is not None else int(args.get("older_than_days", DEFAULT_OLDER_THAN_DAYS))
     dry_run = bool(args["dry_run"])
     library = checkpoint_library_name()
-    cutoff = datetime.now(UTC) - timedelta(days=days) if days is not None else None
+    cutoff = cutoff_before(days) if days is not None else None
     with ctx.write_lock:
         index = Index(ctx.journal.read_all().records)
         already_purged = check_groups(index, groups) if groups is not None else []
         rows, scan = _scan(ctx, index, library, cutoff, groups)
         token = purge_token(rows, groups)
         if not dry_run:
-            refusal = _token_refusal(args.get("token"), token, len(rows))
+            refusal = token_refusal(args.get("token"), token, len(rows))
             if refusal is not None:
                 raise refusal
         deletable = [r for r in rows if r["exists"] and r["nameMatches"]]

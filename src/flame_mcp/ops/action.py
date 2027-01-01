@@ -315,8 +315,9 @@ def register(registry: Registry) -> None:
         note=(
             "Inner node names: writing `name` is refused up front when another inner node of "
             "the same Action already has that name, so the `action_node` selector stays "
-            "unambiguous. Inner nodes of an Action are not on the fingerprint's attribute "
-            "side: journal.revert here puts the previous VALUES back (no checkpoint)."
+            "unambiguous, or when it holds a control character (a newline, a tab). "
+            "Inner nodes of an Action are not on the fingerprint's attribute side: journal.revert "
+            "here puts the previous VALUES back (no checkpoint)."
         ),
         requires=attribute_requires(
             "PyCoNode.attributes", "PyActionNode.nodes", "PyBatch.nodes", "PyBatch.uid"

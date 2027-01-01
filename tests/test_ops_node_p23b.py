@@ -769,6 +769,52 @@ def test_several_files_with_none_of_the_nodes_own_extension_is_an_error_that_lis
     assert len(env["result"]["files"]) == 2 and env["result"]["path"] is None
 
 
+def save_of(rig: Rig, tmp_path: Path, node_type: str, suffixes: tuple[str, ...]) -> dict[str, Any]:
+    node(rig, "exposure1").type = FakeAttr(node_type)
+    node(rig, "exposure1").save_node_setup_suffixes = suffixes
+    env = rig.do("node.save_setup", {"target": EXPO, "path": str(tmp_path / "one")})
+    assert isinstance(env, dict)
+    return env
+
+
+@pytest.mark.parametrize(
+    ("node_type", "suffixes", "main"),
+    [
+        ("Resize & Crop", (".resize_node", ".resize"), ".resize_node"),
+        ("Colour Correct", (".correct_node", ".correct"), ".correct_node"),
+        ("Colour Warper", (".cw_node", ".cw"), ".cw_node"),
+    ],
+)
+def test_the_only_node_file_is_the_main_one_when_none_is_named_after_the_type(
+    rig: Rig, tmp_path: Path, node_type: str, suffixes: tuple[str, ...], main: str
+) -> None:
+    env = save_of(rig, tmp_path, node_type, suffixes)
+    assert env["ok"] is True, env
+    result = env["result"]
+    assert result["path"] == f"{tmp_path / 'one'}{main}" and result["extension"] == main
+    assert result["pathRule"] == "only_node_file"
+    assert len(result["files"]) == 2
+
+
+@pytest.mark.parametrize("suffixes", [(".part_a", ".part_b"), (".one_node", ".two_node", ".three")])
+def test_no_node_file_or_several_is_still_an_error(
+    rig: Rig, tmp_path: Path, suffixes: tuple[str, ...]
+) -> None:
+    env = save_of(rig, tmp_path, "Resize & Crop", suffixes)
+    assert env["errorCode"] == "FLAME_API_ERROR", env
+    assert env["result"]["path"] is None and env["result"]["pathRule"] is None
+
+
+def test_the_file_named_after_the_type_wins_over_other_node_files(rig: Rig, tmp_path: Path) -> None:
+    add_clip_node(rig)
+    env = rig.do("node.save_setup", {"target": CLIP, "path": str(tmp_path / "clipnode")})
+    assert env["result"]["extension"] == ".clip_node" and env["result"]["pathRule"] == "type"
+    bg(rig).create_node("Render")
+    render = {"kind": "node", "batch": BG1, "name": "render1"}
+    env = rig.do("node.save_setup", {"target": render, "path": str(tmp_path / "rnd")})
+    assert env["result"]["extension"] == ".output_node" and env["result"]["pathRule"] == "type"
+
+
 def test_files_of_a_save_do_not_take_in_a_neighbour_whose_name_only_starts_the_same(
     rig: Rig, tmp_path: Path
 ) -> None:

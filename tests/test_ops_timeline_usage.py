@@ -411,6 +411,7 @@ def test_max_sequences_pages_the_sequences_and_gives_the_next_offset() -> None:
     first = usage(flame, "shared", max_sequences=2)
     assert [s["name"] for s in first["scannedSequences"]] == ["seqA", "seqB"]
     assert first["nextSequenceOffset"] == 2 and first["truncated"] is True
+    assert "nextOffset" not in first
     assert [i["key"] for i in first["items"]] == ["/m/a.mov", "orph"]
     second = usage(flame, "shared", max_sequences=2, sequence_offset=first["nextSequenceOffset"])
     assert [s["name"] for s in second["scannedSequences"]] == ["seqL"]

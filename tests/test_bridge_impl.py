@@ -1798,6 +1798,40 @@ def test_the_module_start_function_tightens_the_default_flame_mcp_directory(
         _close_bridge_logger()
 
 
+def test_the_module_start_function_guards_none_from_the_start_and_at_every_tick(
+    monkeypatch: pytest.MonkeyPatch, scratch_dir: Path, loop: FakeMainLoop
+) -> None:
+    calls: list[str] = []
+
+    class Recorder:
+        def __init__(self, logger: logging.Logger) -> None:
+            pass
+
+        def start(self) -> None:
+            calls.append("start")
+
+        def check(self) -> None:
+            calls.append("check")
+
+    monkeypatch.setattr(impl, "_NoneGuard", Recorder)
+    bridge = impl.start(
+        schedule=loop.schedule,
+        flame_module=FakeFlame(),
+        version="9",
+        project_name="p",
+        run_dir=str(scratch_dir / "r"),
+        log_path=str(scratch_dir / "b.log"),
+        make_timer=lambda: FakeTimer(loop),
+    )
+    try:
+        assert calls == ["start"]
+        loop._fire_timers()
+        assert calls == ["start", "check"]
+    finally:
+        bridge.stop()
+        _close_bridge_logger()
+
+
 def test_the_module_start_function_with_its_own_directories_tightens_nothing_else(
     scratch_dir: Path, loop: FakeMainLoop, monkeypatch: pytest.MonkeyPatch
 ) -> None:

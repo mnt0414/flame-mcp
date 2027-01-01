@@ -14,10 +14,11 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from flame_mcp import selectors
-from flame_mcp.journaled_write import FOR_WRITE_ARG
+from flame_mcp.journaled_write import FOR_WRITE_ARG, RESTORING_ARG
 from flame_mcp.ops._common import build_source
+from flame_mcp.opschema import control_char_problem
 from flame_mcp.registry import RegistrationError, Registry
-from flame_mcp.types import JournalSpec, OperationParam, OperationSpec, SelectorKind
+from flame_mcp.types import JournalSpec, OperationParam, OperationSpec, Refusal, SelectorKind
 
 StableSrc = Callable[[Mapping[str, Any]], str]
 
@@ -89,6 +90,14 @@ def _set_to_python(
     return to_python
 
 
+def _node_name_precheck(args: Mapping[str, Any], policy: Any) -> Refusal | None:
+    if args.get(RESTORING_ARG):
+        return None  # a revert puts back the name the node had
+    name = args["values"].get("name")
+    problem = control_char_problem(name) if isinstance(name, str) else None
+    return None if problem is None else Refusal("INVALID_ARGS", f"values.name: {problem}")
+
+
 def register_attribute_ops(
     registry: Registry,
     *,
@@ -109,7 +118,8 @@ def register_attribute_ops(
     `revert`; every one must be in `accepts`, or the revert the op hands back
     would be refused by the op itself (INVALID_ARGS) -- checked here.
     `group_var` names the resolved Batch group the target belongs to (nodes only):
-    `name` is then checked against that group's other nodes before any write.
+    `name` is then checked against that group's other nodes before any write, and refused when it
+    holds a control character.
     `write_guard_src`: source lines that raise `_OpError` for a target a write must refuse (a
     library); the journaled write's pre-read runs them, before an intent is recorded.
     `note` is appended to the set op's description."""
@@ -230,6 +240,7 @@ def register_attribute_ops(
             ),
             accepts=accepts,
             to_python=_set_to_python(set_name, stable_src, group_var),
+            precheck=None if group_var is None else _node_name_precheck,
             requires=requires,
             journal=JournalSpec(
                 read_op=get_name,

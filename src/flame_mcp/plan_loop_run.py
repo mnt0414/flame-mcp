@@ -29,6 +29,7 @@ from functools import cached_property
 from typing import Any, Final, Unpack
 
 from flame_mcp import loop_writes, plan_refs
+from flame_mcp.checkpointed import type_change_info
 from flame_mcp.journal import LOOP_GROUP_KIND, new_id
 from flame_mcp.journal_records import GroupRunFields
 from flame_mcp.loop_writes import Kind
@@ -394,6 +395,8 @@ def _plain_run(loop: WriteLoop, run: Run, item: _Item, positions: Sequence[int])
             "note": _BUNDLE_CLOSED_NOTE,
         }
         _mark_unknown(run, item.ex.key, closed)
+    if done.facts is not None and done.facts.type_change is not None:
+        item.entry["groups"][-1]["typeChanged"] = type_change_info(done.facts.type_change)
     return _item_state(run, progress)
 
 

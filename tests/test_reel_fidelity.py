@@ -20,7 +20,7 @@ import pytest
 from fake_media_tree import PyBatch, PyReel
 from flame_mcp import reel_fidelity
 from flame_mcp.checkpoints import FINGERPRINT_SECTIONS
-from flame_mcp.journal import Index
+from flame_mcp.journal import Index, section_data_of
 from flame_mcp.policy import Policy
 from journal_test_helpers import BG1, Rig, make_rig
 from rig_fixtures import rig_fixture
@@ -114,8 +114,28 @@ def test_a_checkpoint_records_the_reel_inventory_in_order_and_the_all_section_fi
     assert record["fingerprintFull"] == full_fingerprint(rig)
     assert record["fingerprintFull"] != record["fingerprint"]  # the default one sees nodes only
     assert record["fingerprintFullSections"] == list(FINGERPRINT_SECTIONS)
-    assert set(record["sectionData"]) == set(FINGERPRINT_SECTIONS)
+    assert set(section_data_of(record)) == set(FINGERPRINT_SECTIONS)
     assert saved["reels"] == record["reels"] and "sectionData" not in saved
+
+
+def test_the_section_data_is_the_last_key_of_the_record_in_the_file(rig: Rig) -> None:
+    """`journal._parse_line` cuts the line there: a key after it would be lost."""
+    checkpoint(rig)
+    lines = [line for path in rig.journal.files() for line in path.read_text().splitlines()]
+    [record] = [r for r in map(json.loads, lines) if r["type"] == "checkpoint"]
+    assert list(record)[-1] == "sectionData"
+
+
+def test_journal_show_gives_the_section_data_itself(rig: Rig) -> None:
+    make_layout(rig)
+    env = restore(rig, checkpoint(rig))
+
+    shown = rig.do("journal.show", {"group": env["journal"]["group"]})
+
+    assert shown["ok"] is True, shown
+    json.dumps(shown)  # no `default`: nothing but plain values
+    [record] = [r for r in shown["result"]["records"] if r["type"] == "checkpoint"]
+    assert set(record["sectionData"]) == set(FINGERPRINT_SECTIONS)
 
 
 def test_a_reel_whose_clips_cannot_be_read_is_recorded_as_not_known_to_be_empty(

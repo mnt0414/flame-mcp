@@ -11,6 +11,7 @@ from flame_mcp.setup_shapes import read_mask
 from journal_test_helpers import BG1, Rig, make_rig
 from rig_fixtures import rig_fixture
 from saved_setup_helpers import Tracer, install, leftovers
+from setup_text_helpers import SQUARE, gmask, line_channel, mask_text
 from test_setup_shape_write import DRAWN, EMPTY, MOVED, MOVED_POINTS, RECT, RECT_POINTS
 
 SHAPE = "action.write_shape"
@@ -19,6 +20,9 @@ TARGET = {
     "node": {"kind": "node", "batch": BG1, "name": "action1"},
     "name": "gmask1",
 }
+FRAME = {"width": 1920, "height": 1080}
+"""The frame of the fake setups (setup_text_helpers.mask_text)."""
+NO_FRAME = EMPTY.replace("FrameWidth 1920\nFrameHeight 1080\n", "")
 
 rig = rig_fixture(make_rig)
 
@@ -31,7 +35,9 @@ def tracer(monkeypatch: pytest.MonkeyPatch, rig: Rig) -> Tracer:
 
 
 def write(rig: Rig, **args: Any) -> dict[str, Any]:
-    env = rig.do(SHAPE, {"target": TARGET, **args})
+    """With the frame size of the fake setups; frame_size=None leaves it out."""
+    sent = {"target": TARGET, "frame_size": FRAME, **args}
+    env = rig.do(SHAPE, {key: value for key, value in sent.items() if value is not None})
     assert isinstance(env, dict)
     return env
 
@@ -132,7 +138,7 @@ def test_a_plan_writes_a_mask_and_its_movement_under_one_checkpoint(
 ) -> None:
     keys = {"position/x": {"keys": [[1, 0], [48, 90]]}}
     steps = [
-        {"op": SHAPE, "args": {"target": TARGET, "points": RECT}},
+        {"op": SHAPE, "args": {"target": TARGET, "points": RECT, "frame_size": FRAME}},
         {
             "op": "node.write_channels",
             "args": {"target": {**TARGET, "name": "axis1"}, "channels": keys},
@@ -143,3 +149,176 @@ def test_a_plan_writes_a_mask_and_its_movement_under_one_checkpoint(
     assert read_mask(tracer.text, "gmask1").current == RECT_POINTS
     assert tracer.value("position/x") == [(1, 0), (48, 90)]
     assert [r["type"] for r in rig.records()].count("checkpoint") == 1
+
+
+def refused_untouched(rig: Rig, tracer: Tracer, env: dict[str, Any]) -> None:
+    assert env["errorCode"] == "PRECONDITION_UNMET", env
+    assert env["result"]["ran"] is False
+    assert (rig.records(), tracer.loads, leftovers()) == ([], 0, [])
+
+
+def test_a_tracer_is_not_written_without_frame_size(rig: Rig, tracer: Tracer) -> None:
+    env = write(rig, points=RECT, frame_size=None)
+    refused_untouched(rig, tracer, env)
+    assert env["result"]["frameSize"] == FRAME
+    assert "give frame_size" in env["error"] and "1920 x 1080" in env["error"]
+
+
+@pytest.mark.parametrize("extension", ["mask", "action"])
+@pytest.mark.parametrize("size", [{"width": 1280, "height": 1080}, {"width": 1920, "height": 720}])
+def test_a_frame_size_that_is_not_the_nodes_frame_is_refused(
+    rig: Rig, tracer: Tracer, extension: str, size: dict[str, int]
+) -> None:
+    """A Tracer with points in a mask, and an Action, which has a resolution of its own."""
+    tracer.extension = extension
+    tracer.text = DRAWN if extension == "mask" else EMPTY
+    env = write(rig, points=RECT, frame_size=size, overwrite=True)
+    refused_untouched(rig, tracer, env)
+    assert env["result"]["frameSize"] == FRAME
+    said = f"frame_size is {size['width']} x {size['height']} but the frame of the node is 1920 x"
+    assert said in env["error"]
+
+
+@pytest.mark.parametrize(
+    ("size", "ratio"),
+    [
+        ({"width": 2400, "height": 1350}, "1.777777791"),
+        ({"width": 1080, "height": 1920}, "0.562500000"),
+        ({"width": 2048, "height": 858}, "2.386946440"),
+    ],
+)
+def test_a_tracer_without_points_gets_the_frame_of_the_picture(
+    rig: Rig, tracer: Tracer, size: dict[str, int], ratio: str
+) -> None:
+    env = write(rig, points=RECT, frame_size=size)
+    assert env["ok"] is True and env["degraded"] == [], env
+    assert (env["result"]["frameSize"], tracer.loads) == (size, 1)
+    header = tracer.text.split("\nNode ")[0].splitlines()
+    for line in (f"FrameWidth {size['width']}", f"FrameHeight {size['height']}"):
+        assert header.count(line) == 1
+    assert header.count(f"FrameAspectRatio {ratio}") == 1
+    assert f"Value {int(1483.637695312 * size['height'] / 1080)}." in tracer.text  # the camera
+    assert read_mask(tracer.text, "gmask1").current == RECT_POINTS
+
+
+@pytest.mark.parametrize(
+    ("line", "kept"),
+    [
+        ("FrameWidth 1080", "FrameWidth 1920"),
+        ("FrameAspectRatio 0.562500000", "FrameAspectRatio 1.777777791"),
+    ],
+)
+def test_a_frame_that_flame_did_not_take_is_an_error(
+    rig: Rig, tracer: Tracer, line: str, kept: str
+) -> None:
+    tracer.on_load = lambda text: text.replace(line, kept)
+    env = write(rig, points=RECT, frame_size={"width": 1080, "height": 1920})
+    assert env["errorCode"] == "FLAME_API_ERROR" and "frame" in env["result"]["mismatched"], env
+
+
+def test_a_tracer_with_an_animated_camera_keeps_its_frame(rig: Rig, tracer: Tracer) -> None:
+    near = line_channel("near", 1)
+    tracer.text = tracer.text.replace(near, line_channel("near", 1, [(1, 1), (5, 2)]))
+    env = write(rig, points=RECT, frame_size={"width": 2400, "height": 1350})
+    refused_untouched(rig, tracer, env)
+    assert "a camera of the saved setup" in env["error"]
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+def test_points_in_another_mask_keep_the_frame(rig: Rig, tracer: Tracer, keyed: bool) -> None:
+    """Also points that only the keyed shapes have."""
+    other = gmask("gmask2", points=[], shapes={1: SQUARE}) if keyed else gmask("gmask2")
+    tracer.text = mask_text(gmask("gmask1", points=[]), other)
+    env = write(rig, points=RECT, frame_size={"width": 2400, "height": 1350})
+    refused_untouched(rig, tracer, env)
+
+
+def test_an_action_is_written_without_frame_size(rig: Rig, tracer: Tracer) -> None:
+    tracer.extension = "action"
+    env = write(rig, points=RECT, frame_size=None)
+    assert env["ok"] is True and env["result"]["frameSize"] == FRAME, env
+
+
+def test_the_frame_size_is_in_the_result_and_a_decimal_header_is_the_same_number(
+    rig: Rig, tracer: Tracer
+) -> None:
+    tracer.text = EMPTY.replace("FrameWidth 1920", "FrameWidth 1920.000000").replace(
+        "FrameHeight 1080", "FrameHeight 1080.000000"
+    )
+    env = write(rig, points=RECT)
+    assert env["ok"] is True and env["result"]["frameSize"] == FRAME, env
+
+
+@pytest.mark.parametrize(
+    ("extension", "size"), [("mask", None), ("mask", FRAME), ("action", FRAME)]
+)
+def test_an_unreadable_frame_is_refused_when_it_has_to_be_compared(
+    rig: Rig, tracer: Tracer, extension: str, size: dict[str, int] | None
+) -> None:
+    tracer.extension, tracer.text = extension, NO_FRAME
+    env = write(rig, points=RECT, frame_size=size)
+    refused_untouched(rig, tracer, env)
+    assert "cannot be read from its setup" in env["error"]
+
+
+def test_an_action_without_frame_size_does_not_need_a_readable_frame(
+    rig: Rig, tracer: Tracer
+) -> None:
+    tracer.extension, tracer.text = "action", NO_FRAME
+    assert write(rig, points=RECT, frame_size=None)["ok"] is True
+
+
+@pytest.mark.parametrize(
+    "size",
+    [
+        {"width": True, "height": 1080},
+        {"width": 1920.0, "height": 1080},
+        {"width": "1920", "height": 1080},
+        {"width": 0, "height": 1080},
+        {"width": 1920, "height": -1},
+        {"width": 100_001, "height": 1080},
+        {"width": 10**400, "height": 1},
+        {"width": 1920},
+        {"width": 1920, "height": 1080, "depth": 1},
+        {},
+    ],
+)
+def test_a_badly_formed_frame_size_never_reaches_flame(
+    rig: Rig, tracer: Tracer, size: dict[str, Any]
+) -> None:
+    env = write(rig, points=RECT, frame_size=size)
+    assert env["errorCode"] == "INVALID_ARGS" and "frame_size" in env["error"], env
+    assert rig.exec.calls == []
+
+
+def test_a_plan_is_refused_the_same_way_without_frame_size(rig: Rig, tracer: Tracer) -> None:
+    env = rig.do("plan.run", {"steps": [{"op": SHAPE, "args": {"target": TARGET, "points": RECT}}]})
+    assert env["ok"] is False and "give frame_size" in str(env), env
+    assert tracer.loads == 0 and read_mask(tracer.text, "gmask1").current == ()
+
+
+def test_a_plan_can_take_the_frame_size_from_the_step_that_read_it(
+    rig: Rig, tracer: Tracer
+) -> None:
+    first = {"target": TARGET, "points": RECT, "frame_size": {"width": 1920, "height": 1080}}
+    moved = [{**point, "x": point["x"] + 10} for point in RECT]
+    size = "{{ steps.r.result.frameSize }}"
+    second = {"target": TARGET, "points": moved, "frame_size": size, "overwrite": True}
+    steps = [
+        {"op": SHAPE, "args": first},
+        {"id": "r", "op": "action.read_shape", "args": {"target": TARGET}},
+        {"op": SHAPE, "args": second},
+    ]
+    env = rig.do("plan.run", {"steps": steps})
+    assert env["ok"] is True, env
+    assert tracer.loads == 2
+    assert read_mask(tracer.text, "gmask1").current[0][2] == moved[0]["x"]
+
+
+def test_a_plan_keeps_the_steps_before_the_refused_one(rig: Rig, tracer: Tracer) -> None:
+    good = {"target": TARGET, "points": RECT, "frame_size": {"width": 1920, "height": 1080}}
+    bad = {"target": TARGET, "points": RECT, "overwrite": True}
+    steps = [{"op": SHAPE, "args": good}, {"op": SHAPE, "args": bad}]
+    env = rig.do("plan.run", {"steps": steps})
+    assert env["ok"] is False and env["result"]["stoppedAt"] == 1, env
+    assert tracer.loads == 1 and "give frame_size" in str(env)

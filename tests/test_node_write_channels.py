@@ -612,6 +612,9 @@ def test_the_opacity_takes_keys_and_a_scale(rig: Rig, blend: Tracer) -> None:
     [
         ({"FrontCurve_L1": {"value": 1}}, "colour curve"),
         ({OPACITY: POINTS}, "not a colour curve"),
+        ({OPACITY: POINTS}, "the curves are 'FrontCurve_L1', "),
+        ({"layeropacity1": {"value": 1}}, f"did you mean '{OPACITY}'"),
+        ({"BlendingMode": {"value": 1}}, f" or '{MODE}'?"),
         ({MODE: {"keys": [[1, 2]]}}, "one value"),
         ({MODE: {"value": 1.5}}, "whole number"),
         ({"Layer[1]/HiddenFlag": {"value": 2}}, "0 or 1"),

@@ -62,6 +62,8 @@ class GradientPoint:
 class Mask:
     frame_width: float | None
     frame_height: float | None
+    frame_ratio: float | None
+    """Width by height, held apart from the two."""
     current: tuple[Point, ...]
     shapes: tuple[KeyedShape, ...]
     gradient: tuple[GradientPoint, ...]
@@ -172,6 +174,12 @@ def _header_number(lines: list[str], key: str) -> float | None:
     return None
 
 
+def has_points(text: str) -> bool:
+    """Whether any mask of a line-form setup has points."""
+    counts = (line.split() for line in text.splitlines() if line.strip().startswith("VertexCount "))
+    return any(count[1] != "0" for count in counts)
+
+
 def read_points(lines: list[str]) -> tuple[tuple[Point, ...], tuple[KeyedShape, ...]]:
     """The current points and the keyed shapes of the first shape section in `lines`."""
     reader = _Lines(lines)
@@ -202,6 +210,7 @@ def read_mask(text: str, name: str) -> Mask:
     return Mask(
         frame_width=_header_number(lines, "FrameWidth"),
         frame_height=_header_number(lines, "FrameHeight"),
+        frame_ratio=_header_number(lines, "FrameAspectRatio"),
         current=current,
         shapes=shapes,
         gradient=gradient,

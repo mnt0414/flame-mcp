@@ -218,7 +218,7 @@ flame-mcp がディスクに作成するファイルは、Flame を起動した�
 | 内容 | 保存場所 | 保存期間 |
 | --- | --- | --- |
 | アシスタントが行った変更の記録 | `~/Library/Application Support/flame-mcp/journal/` | 30 日 |
-| 取り消し用に保存した Batch の setup ファイル | `journal/checkpoints/` | 自動では削除しません |
+| 取り消し用に保存した Batch の setup ファイル | `journal/checkpoints/` | `journal.purge_checkpoints`（`kind="batch"`）で削除するまで |
 | アシスタントが削除した Batch group の setup | `journal/setups/batch_delete/` | 自動では削除しません |
 | `render.still` が作ったフレームと PNG | `~/Library/Application Support/flame-mcp/stills/` | 自動では削除しません (`keep_proxy=false` を付けると、PNG は返したあとに削除します) |
 | アシスタントがクリップやシーケンスを削除・編集する前に作成した、取り消し用の複製 | 各プロジェクトの `flame_mcp_checkpoints` ライブラリ | `journal.purge_checkpoints` で削除するまで |

@@ -62,6 +62,8 @@ class OperationParam:
     nullable: bool = False
     non_empty: bool = False
     """string-only: reject "" at validate_op_args time (INVALID_ARGS)."""
+    no_control: bool = False
+    """string-only: reject a control character at validate_op_args time (INVALID_ARGS)."""
     integer: bool = False
     """number-only: reject non-integers at validate_op_args time (INVALID_ARGS)."""
     minimum: float | None = None

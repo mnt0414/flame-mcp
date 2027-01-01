@@ -89,7 +89,7 @@ from flame_mcp.checkpoints import (
     read_fingerprint,
 )
 from flame_mcp.errors import as_error_code
-from flame_mcp.journal import NO_LINK, Index, JournalLink
+from flame_mcp.journal import NO_LINK, Index, JournalLink, purge_records
 from flame_mcp.journal_records import IntentRecord, OutcomeRecord
 from flame_mcp.journaled_write import outcome_not_journaled_note
 from flame_mcp.policy import deny_operation
@@ -275,9 +275,13 @@ def _checkpoint_fields(
         )
     _refuse_if_denied(ctx)
     if not os.path.isfile(path):
+        purge = purge_records(ctx.journal.read_all().records).get(checkpoint_id)
+        why = "is missing"
+        if purge is not None:
+            why = f"was purged (journal.purge_checkpoints, {purge.get('ts')})"
         raise ServerOpError(
             "PRECONDITION_UNMET",
-            f"the file of checkpoint {checkpoint_id} is missing ({path}): nothing was changed "
+            f"the file of checkpoint {checkpoint_id} {why} ({path}): nothing was changed "
             "and load_setup was not called (a load_setup that fails empties the group)",
             result={
                 "checkpoint": checkpoint_id,

@@ -9,7 +9,7 @@ itself, and the journal has the old values. `render.plan` lists the same nodes a
 A named node that is bypassed or has no input is refused with nothing changed. A render that fails
 puts the bypass back. The second of two calls sent together is refused. After a wait that ended too
 early `journal.check` says that the bypass came back. A bypass that a lost render left on is found
-by `journal.check` and taken off by `journal.revert`.
+by `journal.check` and taken off by `journal.revert`, only with `force=true`: it may be someone's.
 
 The lost render is not made by stopping Flame: the record of a finished render is written again
 into this run's own journal without its end, and the bypass is set by hand. Everything is named
@@ -381,10 +381,18 @@ async def stage_l(ctx: Ctx) -> None:
         entry = await check_until_known(session, ctx, lost["group"])
         left = [r["name"] for r in rows_of(entry.get("temporaryBypass")) if not r["restored"]]
         rec(ctx, "l_check_names_the_node_left_bypassed", left == ["w2"], entry=entry)
-        env = await do(session, ctx, "journal.revert", {"group": lost["group"]})
+        refused = await do(session, ctx, "journal.revert", {"group": lost["group"]})
+        still = {row[0]: row[2] for row in await outputs(ctx)}
         rec(
             ctx,
-            "l_revert_takes_it_off",
+            "l_revert_without_force_leaves_it",
+            refused.get("errorCode") == "PRECONDITION_UNMET" and still.get("w2") is True,
+            error=refused.get("error"),
+        )
+        env = await do(session, ctx, "journal.revert", {"group": lost["group"], "force": True})
+        rec(
+            ctx,
+            "l_revert_with_force_takes_it_off",
             env.get("ok") is True and await outputs(ctx) == before,
             error=env.get("error"),
             result=result_of(env),

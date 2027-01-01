@@ -154,7 +154,7 @@ def run_checkpoint(
         "clipFxError": result.get("clipFxError"),
         "fingerprintFull": result.get("fingerprintFull"),
         "fingerprintFullSections": result.get("fingerprintFullSections"),
-        "sectionData": result.pop("sectionData", None),
+        "sectionData": result.pop("sectionData", None),  # stays last: `journal._parse_line`
     }
     result["checkpoint"] = checkpoint_id
     result["label"] = op_args.get("label")

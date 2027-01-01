@@ -217,6 +217,25 @@ def test_a_tag_only_in_a_companion_is_refused_like_an_unknown_tag(
     assert nothing_loaded_or_left(rig, state)
 
 
+@pytest.mark.parametrize("file", [None, "resize_node"])
+def test_a_file_chosen_only_as_the_one_node_file_is_not_edited(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, file: str | None
+) -> None:
+    state = install_node_xml(monkeypatch)
+
+    def save(self: PyNode, path: str) -> bool:
+        for ext in ("resize", "resize_node"):
+            Path(f"{path}.{ext}").write_text("<Setup><Red>0.0</Red></Setup>", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(PyNode, "save_node_setup", save)
+    extra: dict[str, Any] = {} if file is None else {"file": file}
+    env = edit(rig, {"Red": 0.5}, **extra)
+    assert env["errorCode"] == "PRECONDITION_UNMET", env
+    assert "which of them is the setup to edit could not be told" in env["error"]
+    assert nothing_loaded_or_left(rig, state)
+
+
 def test_a_single_file_node_takes_its_own_extension_only(rig: Rig, xml: XmlBehaviour) -> None:
     wrong = edit(rig, {"Red": 0.5}, file="lut_node")
     assert wrong["errorCode"] == "INVALID_ARGS" and "exposure_node" in wrong["error"], wrong

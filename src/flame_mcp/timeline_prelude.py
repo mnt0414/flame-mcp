@@ -489,9 +489,11 @@ def _tl_restore_refusals(target, stash, stash_fp):
             'the stashed copy of the checkpoint is gone (deleted or moved): there is nothing to '
             'restore from'
         )
-    if type(stash).__name__ != kind:
+    # another type than the target's is fine: a trim can turn a PyClip into a PySequence, and the
+    # fingerprint below says whether the copy is the recorded one
+    if type(stash).__name__ not in _TL_MEDIA_TYPES:
         return 'PRECONDITION_UNMET', (
-            'the stashed copy is a ' + type(stash).__name__ + ', the target a ' + kind
+            'the stashed copy is a ' + type(stash).__name__ + ', not a PyClip / PySequence'
         )
     if _tl_fingerprint(stash)['fingerprint'] != stash_fp:
         return 'PRECONDITION_UNMET', (

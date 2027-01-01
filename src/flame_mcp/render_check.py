@@ -21,7 +21,7 @@ from flame_mcp.journal import (
 )
 from flame_mcp.journal_records import CheckRecord, PolledRecord
 from flame_mcp.render_files import OutputSpec, Stat, list_directory, spec_frames_present
-from flame_mcp.render_nodes import BYPASS_KEY, check_bypass, left_note
+from flame_mcp.render_nodes import BYPASS_KEY, check_bypass, left_note, revert_words
 from flame_mcp.render_run import frames_verdict, judge_render
 from flame_mcp.transport import BridgeProtocolError, BridgeResult, UnknownHandleError
 from flame_mcp.write_run import BRIDGE_BUSY_CODES, BRIDGE_BUSY_NOTE
@@ -208,7 +208,7 @@ def _note_bypass(
         entry[BYPASS_KEY] = rows
     note = left_note(rows)
     if note is not None:
-        note = f"{note}: journal.revert of this group takes it off"
+        note = f"{note}: {revert_words(rows)}"
         entry["detail"] = f"{entry['detail']}. {note}" if entry.get("detail") else note
     return rows
 

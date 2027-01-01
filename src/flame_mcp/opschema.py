@@ -142,6 +142,13 @@ def find_non_ascii(value: Any, path: str = "args") -> ArgIssue | None:
     return None
 
 
+def control_char_problem(text: str) -> str | None:
+    """Why `text` may not be a name, or None: it holds a control character (newline, tab, NUL
+    ...). The message has the code point, not the character. For text already known to be ASCII."""
+    char = next((ch for ch in text if not ch.isprintable()), None)
+    return None if char is None else f"control character U+{ord(char):04X} in a name"
+
+
 def _levenshtein(a: str, b: str) -> int:
     if a == b:
         return 0
@@ -255,6 +262,10 @@ def validate_op_args(op: HasParams, raw: object) -> ValidationResult:
         found_before = len(issues)
         if param.type == "string" and param.non_empty and value == "":
             issues.append(ArgIssue(param.name, "must not be empty"))
+        if param.type == "string" and param.no_control:
+            problem = control_char_problem(value)
+            if problem is not None:
+                issues.append(ArgIssue(param.name, problem))
         if param.type == "number":
             if param.integer and value != int(value):
                 issues.append(ArgIssue(param.name, f"must be an integer, got {value!r}"))

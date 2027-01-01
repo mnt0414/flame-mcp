@@ -202,3 +202,30 @@ def test_the_handles_flame_rewrites_on_a_straight_line_are_not_a_difference() ->
     back = edited.replace("RHandle_dY 3.000000000", "RHandle_dY 0")
     assert back != edited
     assert verdict(edited, back, "scaling/x") == sw.Verdict({}, [], [])
+
+
+def test_a_channel_that_is_not_there_brings_the_nearest_of_the_same_node() -> None:
+    text = TEXT.replace("Channel scaling/x", "Channel scaling/y", 1)
+    with pytest.raises(SetupFormatError, match="did you mean 'position/x'"):
+        changed({"position x": {"value": 1}}, text, "axis2")
+    with pytest.raises(SetupFormatError) as caught:
+        changed({"scaling": {"value": 1}}, text, "axis2")
+    assert "did you mean" not in str(caught.value)
+
+
+def test_a_channel_that_repeats_brings_no_other_name() -> None:
+    text = mask_text(axis("axis1", [line_channel("fov", 1)] * 2 + [line_channel("fov/x", 1)]))
+    with pytest.raises(SetupFormatError, match=r"^2 channels are named 'fov'$"):
+        changed({"fov": {"value": 2}}, text)
+
+
+def test_an_inner_channel_that_cannot_be_written_is_not_offered() -> None:
+    folder = line_channel("position").replace("\t\t\tValue 0\n", "")
+    driven = line_channel("scaling/y", 1, extra='Expression "a"')
+    text = mask_text(axis("axis1", [folder, line_channel("position/x", 1), driven]))
+    with pytest.raises(SetupFormatError, match=r"\(did you mean 'position/x'\?\)$"):
+        changed({"positon": {"value": 1}}, text)
+    with pytest.raises(SetupFormatError, match=r"no channel 'scaling'$"):
+        changed({"scaling": {"value": 1}}, text)
+    with pytest.raises(SetupFormatError, match=r"no value; give one of them: 'position/x'$"):
+        changed({"position": {"value": 1}}, text)

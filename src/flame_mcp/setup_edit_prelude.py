@@ -444,7 +444,8 @@ def _se_node_look(batch, node, values, file, base):
         saved = _node_save_setup(batch, node, os.path.join(workdir, 'original'), False)
         paths = list(saved['files'])
         _se_tighten(paths)
-        if len(paths) == 0 or saved['path'] is None:
+        # a file picked only as the one `_node` file is not edited: no write was measured on it
+        if len(paths) == 0 or saved['path'] is None or saved['pathRule'] == 'only_node_file':
             _se_one_file(out, paths, 'save_node_setup')
             if saved['error'] is not None:
                 if len(paths) == 0:

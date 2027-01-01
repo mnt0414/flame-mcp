@@ -322,9 +322,11 @@ def register_writes(registry: Registry) -> None:
                 OperationParam(
                     name="name",
                     type="string",
-                    description="Name for the new node (omit for Flame's default, e.g. blur1).",
+                    description="Name for the new node (omit for Flame's default, e.g. blur1), "
+                    "without a control character such as a newline.",
                     required=False,
                     non_empty=True,
+                    no_control=True,
                 ),
             ),
             accepts=("batch",),
@@ -522,7 +524,9 @@ def register_writes(registry: Registry) -> None:
                 "result.path is the one named after the node type (`.clip_node`); a Render node "
                 "also writes several files, and its result.path is the `.output_node` file; "
                 "when several "
-                "files appear and none of them is that one, the call fails and result.files "
+                "files appear and none of them is that one, result.path is the one whose "
+                "extension ends in `_node` if there is exactly one (result.pathRule "
+                "'only_node_file' instead of 'type'), else the call fails and result.files "
                 "still lists them. `path` must be absolute and its directory must exist; a file "
                 "already there under that name is refused unless overwrite=true, which "
                 "replaces it for good: a call with overwrite=true counts as destructive for "

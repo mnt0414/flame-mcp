@@ -150,9 +150,18 @@ def told(env: dict[str, Any]) -> dict[str, Any]:
     return {f"env_{key}": env.get(key) for key in keys}
 
 
+async def frame_of(session: Any, ctx: Ctx, name: str) -> dict[str, Any]:
+    """The `frame_size` argument with the node's own frame; none when it could not be read."""
+    args = {"target": inner(ctx, name)}
+    read = _result_of(await do(session, ctx, "action.read_shape", args)) or {}
+    size = read.get("frameSize")
+    return {} if size is None else {"frame_size": size}
+
+
 async def write(session: Any, ctx: Ctx, name: str, **args: Any) -> dict[str, Any]:
+    sent = {"target": inner(ctx, name), **await frame_of(session, ctx, name), **args}
     started = time.monotonic()
-    env = await do(session, ctx, WRITE, {"target": inner(ctx, name), **args})
+    env = await do(session, ctx, WRITE, sent)
     print(f"{WRITE} {sorted(args)}: ok={env.get('ok')} {time.monotonic() - started:.2f} s")
     return dict(env)
 
@@ -342,6 +351,7 @@ async def stage_r(ctx: Ctx) -> None:
                     "points": RECT,
                     "gradient": [],
                     "overwrite": True,
+                    **await frame_of(session, ctx, "tr"),
                 },
             },
             {"op": "node.write_channels", "args": move},

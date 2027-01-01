@@ -224,3 +224,70 @@ def test_a_number_flame_keeps_in_eight_bits_counts_as_written(
     one, two = wanted[place], got[place]
     assert one is not None and two is not None
     assert (swx.settled(place[1], one, two).value == two.value) is taken
+
+
+@pytest.mark.parametrize(
+    ("asked", "said"),
+    [
+        ({"gain": {"value": 1}}, r"no channel 'gain' \(did you mean 'master/gain'\?\)"),
+        ({"Master Gian": {"value": 1}}, r"did you mean 'master/gain' or "),
+        ({"master": {"value": 1}},
+         "a folder of other channels; give one of them: 'master/gamma', 'master/offset', "
+         "'master/gain'$"),
+        ({"master/gain": {"points": [[0, 0], [1, 1]]}}, "not a colour curve; the curves are 'red'"),
+        ({"nope": {"points": [[0, 0], [1, 1]]}}, "no channel 'nope'; the curves are 'red'"),
+        ({"RedSupress": {"value": True}}, f"did you mean '{SUPPRESS}'"),
+        ({RED.replace("red", "rad"): {"points": [[0, 0], [1, 1]]}}, r"\(did you mean 'red'\?\)"),
+        ({"zzz": {"value": 1}}, "no channel 'zzz'$"),
+    ],
+)  # fmt: skip
+def test_a_refusal_says_what_to_give_instead(asked: Any, said: str) -> None:
+    with pytest.raises(SetupFormatError, match=said):
+        changed(asked, GRADE)
+
+
+def test_a_name_that_repeats_is_offered_by_its_place() -> None:
+    with pytest.raises(SetupFormatError) as caught:
+        changed({"Amuont": {"value": 1}}, SPREAD)
+    assert PARALLAX in str(caught.value)
+
+
+def test_a_channel_that_cannot_be_written_is_not_offered() -> None:
+    text = TEXT.replace("<Value>105.5", "<Expression>x</Expression><Value>105.5")
+    with pytest.raises(SetupFormatError) as caught:
+        changed({"gain": {"value": 1}}, text)
+    assert "highlights/gain" not in str(caught.value)
+
+
+def test_resolve_offers_names_too() -> None:
+    with pytest.raises(SetupFormatError, match="did you mean 'master/gain'"):
+        swx.resolve(GRADE, {"gain": sw.Constant(1)})
+
+
+@pytest.mark.parametrize(
+    ("asked", "offered"),
+    [
+        ({"value": 1}, True),
+        ({"value": True}, True),
+        ({"scale": 2}, False),
+        ({"keys": [[1, 1]]}, False),
+    ],
+)
+def test_a_setting_is_offered_only_for_what_it_takes(asked: Any, offered: bool) -> None:
+    with pytest.raises(SetupFormatError) as caught:
+        changed({"Mod": asked}, SPREAD)
+    assert ("State/Mode" in str(caught.value)) is offered
+
+
+def test_a_channel_is_not_offered_for_a_switch_or_a_title() -> None:
+    for asked in (sw.Switch(True), sw.Option("Screen")):
+        with pytest.raises(SetupFormatError) as caught:
+            swx.resolve(GRADE, {"gain": asked})
+        assert "master/gain" not in str(caught.value)
+
+
+def test_only_the_first_refusals_bring_names() -> None:
+    with pytest.raises(SetupFormatError) as caught:
+        changed({f"gain {i}": {"value": 1} for i in range(20)}, GRADE)
+    said = str(caught.value)
+    assert (said.count("did you mean"), said.count("no channel")) == (5, 20)

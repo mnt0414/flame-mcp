@@ -46,7 +46,7 @@ from flame_mcp.callargs import apply_limit_default, apply_param_defaults
 from flame_mcp.checkpointed import run_declared
 from flame_mcp.compact import DEFAULT_RESPONSE_MODE, ResponseMode
 from flame_mcp.journal import NO_LINK, Index, Journal, JournalLink, new_id
-from flame_mcp.journaled_write import run_journaled_write
+from flame_mcp.journaled_write import RESTORING_ARG, run_journaled_write
 from flame_mcp.loop_limits import DEFAULT_LOOP_LIMITS, LoopLimits
 from flame_mcp.opschema import validate_op_args
 from flame_mcp.policy import Denial, Policy, deny_operation
@@ -292,11 +292,13 @@ class Runtime:
                 op=op,
                 duration_ms=elapsed_ms(started),
             )
+        limit_omitted = op_args.get("limit") is None
         apply_param_defaults(op, op_args)
         limit_notes = apply_limit_default(op, op_args)
 
         if op.precheck is not None:
-            refusal = op.precheck(op_args, self.policy)
+            restoring = {RESTORING_ARG: True} if link.reverts is not None else {}
+            refusal = op.precheck({**op_args, **restoring}, self.policy)
             if refusal is not None:
                 return envelope_mod.build_envelope(
                     ok=False,
@@ -315,6 +317,8 @@ class Runtime:
             precondition=precondition,
         )
         list_fields.select_fields(op.list_fields, op_args, env)
+        if limit_omitted and "limit" in op_args:
+            limit_notes += _more_follow_notes(env.get("result"), op_args["limit"], op.max_limit)
         if limit_notes:
             env["degraded"] = [*env.get("degraded", []), *limit_notes]
         return env
@@ -465,6 +469,20 @@ class Runtime:
         ]
         summary["testHooks"] = self.hooks.active()
         return summary
+
+
+def _more_follow_notes(result: Any, limit: Any, max_limit: int) -> list[str]:
+    """The `degraded` note of a listing that the default limit cut. A listing the time budget
+    stopped (`stoppedEarly`) was not cut by the limit."""
+    if not isinstance(result, dict) or "stoppedEarly" in result:
+        return []
+    next_offset = result.get("nextOffset")
+    if not isinstance(next_offset, int):
+        return []
+    return [
+        f"{result.get('shown')} of {result.get('total')} items returned (default limit {limit}): "
+        f"more follow. Continue with offset={next_offset}, or pass limit (up to {max_limit})."
+    ]
 
 
 def _unknown_operation(registry: Registry, op_name: str, started: float) -> dict[str, Any]:

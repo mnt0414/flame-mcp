@@ -724,6 +724,12 @@ def _node_save_setup(batch, node, path, overwrite):
         if own_ext and os.path.basename(p) in (name + '.' + own_ext, stem + '.' + own_ext)
     ]
     real = own[0] if len(own) == 1 else (files[0] if len(files) == 1 else None)
+    path_rule = None if real is None else 'type'
+    node_files = [p for p in files if p.endswith('_node')]
+    if real is None and len(node_files) == 1:
+        # Resize & Crop writes `.resize_node` and `.resize`: neither is named after the type
+        real = node_files[0]
+        path_rule = 'only_node_file'
     error = None
     if returned is not True:
         error = 'save_node_setup returned ' + repr(_ja(returned)) + ' (expected True)'
@@ -742,6 +748,7 @@ def _node_save_setup(batch, node, path, overwrite):
     return {
         'requestedPath': path,
         'path': real,
+        'pathRule': path_rule,
         'files': files,
         'size': None if real is None else os.path.getsize(real),
         'extension': base[len(name):] if base is not None and base.startswith(name) else None,

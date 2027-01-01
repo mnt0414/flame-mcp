@@ -402,14 +402,72 @@ def test_after_a_lost_answer_check_says_what_is_bypassed_and_revert_puts_it_back
     assert early["ok"] is False and three[1].bypass.get_value() is True
     entry = check(rig, group)
     (row,) = entry["temporaryBypass"]
-    assert row["restored"] is False and "journal.revert" in entry["detail"]
+    assert row["restored"] is False and "force=true" in entry["detail"]
     assert blocked_groups(rig) == []
-    done = rig.do("journal.revert", {"group": group})
+    done = rig.do("journal.revert", {"group": group, "force": True})
     assert done["ok"] is True, done
     assert [r["name"] for r in done["result"]["bypassRestored"]] == ["w2"]
     assert bypassed(rig) == {"w1": False, "w2": False, "w3": True}
     again = rig.do("journal.revert", {"group": group})
     assert again["ok"] is False and again["errorCode"] == "PRECONDITION_UNMET"
+
+
+def test_revert_asks_before_it_takes_off_a_bypass_that_someone_may_have_set(
+    rig: Rig, three: list[PyWriteFileNode]
+) -> None:
+    group = lost_render(rig)
+    three[1].bypass.set_value(True)  # by hand, after the render put its own back
+    check(rig, group)
+    env = rig.do("journal.revert", {"group": group})
+    assert env["ok"] is False and env["errorCode"] == "PRECONDITION_UNMET", env
+    assert "'w2'" in env["error"] and "force=true" in env["hint"]
+    assert [r["name"] for r in env["result"]["bypassNotRestored"]] == ["w2"]
+    assert three[1].bypass.get_value() is True
+    assert rig.do("journal.revert", {"group": group, "force": True})["ok"] is True
+    assert three[1].bypass.get_value() is False
+
+
+def test_force_after_a_refusal_takes_off_only_what_the_refusal_named(
+    rig: Rig, tmp_path: Path, three: list[PyWriteFileNode]
+) -> None:
+    extra = add_writer(rig, tmp_path, "w4", last=2)
+    group = lost_render(rig)
+    three[1].bypass.set_value(True)
+    extra.bypass.set_value(True)
+    check(rig, group)
+    extra.bypass.set_value(False)
+    env = rig.do("journal.revert", {"group": group})
+    assert [r["name"] for r in env["result"]["bypassNotRestored"]] == ["w2"]
+    extra.bypass.set_value(True)  # by hand
+    done = rig.do("journal.revert", {"group": group, "force": True})
+    assert [r["name"] for r in done["result"]["bypassRestored"]] == ["w2"]
+    assert extra.bypass.get_value() is True
+
+
+def test_a_row_without_the_mark_of_flames_answer_is_not_taken_off_without_force(
+    rig: Rig, three: list[PyWriteFileNode]
+) -> None:
+    """Such rows are in a journal that 0.6.0 wrote."""
+    group = lost_render(rig)
+    three[1].bypass.set_value(True)
+    (row,) = check(rig, group)["temporaryBypass"]
+    assert "leftOnByFlame" not in row
+    assert rig.do("journal.revert", {"group": group})["ok"] is False
+    assert three[1].bypass.get_value() is True
+
+
+def test_revert_takes_off_without_force_what_flame_said_it_left_on(
+    rig: Rig, three: list[PyWriteFileNode]
+) -> None:
+    stuck = StuckAttr(False, after=1)
+    three[1].bypass = stuck
+    group = render_only(rig, sel("w1"))["journal"]["group"]
+    assert stuck.get_value() is True
+    assert outcomes(rig)[-1]["temporaryBypass"][0]["leftOnByFlame"] is True
+    stuck.after = 99
+    env = rig.do("journal.revert", {"group": group})
+    assert env["ok"] is True, env
+    assert stuck.get_value() is False
 
 
 def test_the_answer_fetched_by_check_says_the_bypass_came_back(
@@ -452,7 +510,7 @@ def test_revert_says_which_node_it_could_not_find(
     extra.bypass.set_value(True)
     place(extra, 500, 500)
     check(rig, group)
-    env = rig.do("journal.revert", {"group": group})
+    env = rig.do("journal.revert", {"group": group, "force": True})
     assert env["ok"] is False and "w4" in env["error"], env
     assert three[1].bypass.get_value() is False  # the one it found is back
     assert [r["name"] for r in env["result"]["bypassRestored"]] == ["w2"]
@@ -493,9 +551,9 @@ def test_a_second_revert_leaves_what_someone_bypassed_after_the_first(
     check(rig, group)
     if by_hand:  # someone took it off; the first revert only sees that
         three[1].bypass.set_value(False)
-    assert rig.do("journal.revert", {"group": group})["ok"] is not by_hand
+    assert rig.do("journal.revert", {"group": group, "force": True})["ok"] is not by_hand
     three[1].bypass.set_value(True)
-    assert rig.do("journal.revert", {"group": group})["ok"] is False
+    assert rig.do("journal.revert", {"group": group, "force": True})["ok"] is False
     assert three[1].bypass.get_value() is True
 
 
@@ -561,7 +619,7 @@ def test_revert_stops_at_a_write_whose_end_is_not_known(
     extra.bypass.set_value(True)
     check(rig, group)
     rig.exec.fault("node.set_attributes", "TIMEOUT", when="before")
-    env = rig.do("journal.revert", {"group": group})
+    env = rig.do("journal.revert", {"group": group, "force": True})
     assert env["errorCode"] == "TIMEOUT" and env["journal"]["group"] in blocked_groups(rig)
     assert [r["error"] for r in env["result"]["bypassNotRestored"]][
         1

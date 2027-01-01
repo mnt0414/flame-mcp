@@ -39,6 +39,7 @@ from flame_mcp.journal import (
     IntentView,
     attribute_values_equal,
     now_iso,
+    whole_record,
 )
 from flame_mcp.journal_records import CheckRecord
 from flame_mcp.journal_revert import NOT_FOUND_CODE, read_current
@@ -140,7 +141,7 @@ def _show(args: Mapping[str, Any], ctx: ServerContext) -> ServerResult:
         raise ServerOpError("INVALID_ARGS", f"no journal group {group!r}")
     ids = {view.id for view in index.groups[group]}
     records = [
-        r
+        whole_record(r)
         for r in read.records
         if r.get("group") == group
         and (r.get("type") in ("group", "checkpoint") or str(r.get("id")) in ids)
@@ -655,7 +656,9 @@ def register(registry: Registry) -> None:
                 "purged (journal.purge_checkpoints) cannot be restored (PRECONDITION_UNMET). "
                 + RESTORE_NOTE
                 + " A render.batch group: only a bypass the call set for `nodes` and that was not "
-                "seen to be off again is taken off (result.bypassRestored); the files and clips "
+                "seen to be off again is taken off (result.bypassRestored); when Flame's answer "
+                "to the render was lost, a bypass that is on may be someone's, and is taken off "
+                "only with force=true (ask the user first). The files and clips "
                 "stay, and a render with no such bypass is refused. "
                 "Other groups: put back the "
                 "previous values of the keys the group applied or changed (a key whose value moved "
@@ -704,11 +707,13 @@ def register(registry: Registry) -> None:
                     name="force",
                     type="boolean",
                     description=(
-                        "Eval / restore groups only: restore even though the Batch group's "
+                        "Eval / restore groups: restore even though the Batch group's "
                         "fingerprint is not the one the run left. Journaled. Restoring this way "
                         "also loses the nodes, reels and reel clips added to the group after the "
                         "checkpoint (load_setup does not create a reel the setup lacks); for a "
-                        "sequence it loses whatever was edited after the run."
+                        "sequence it loses whatever was edited after the run. For a render.batch "
+                        "with `nodes` whose answer was lost: take off a bypass that someone may "
+                        "have set after the render."
                     ),
                     required=False,
                     default=False,

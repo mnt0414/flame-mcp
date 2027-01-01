@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from flame_mcp import selectors, setup_compare
+from flame_mcp.batch_purge import MAX_LISTED, purge_saved_setups
 from flame_mcp.checkpointed import RESTORE_SIDE_EFFECTS
 from flame_mcp.checkpoints import (
     BATCH_KIND,
@@ -48,8 +49,8 @@ from flame_mcp.saved_read import BASE_ARG, DIR_ARG
 from flame_mcp.timeline_purge import (
     DEFAULT_OLDER_THAN_DAYS,
     MAX_GROUPS,
-    groups_precheck,
     purge_checkpoints,
+    purge_precheck,
 )
 from flame_mcp.timeline_restore import RESTORE_NOTE
 from flame_mcp.types import OperationParam, OperationSpec, PlanKind, PlanUse, Refusal, ServerResult
@@ -225,8 +226,8 @@ def _load_setup_to_python(args: Mapping[str, Any]) -> str:
 
 
 def _list_row(r: Mapping[str, Any], index: Index) -> dict[str, Any]:
+    purge = index.purged.get(str(r.get("id")))
     if kind_named(r.get("kind")) is TIMELINE_KIND:
-        purge = index.purged.get(str(r.get("id")))
         return {
             "id": r.get("id"),
             "ts": r.get("ts"),
@@ -252,6 +253,8 @@ def _list_row(r: Mapping[str, Any], index: Index) -> dict[str, Any]:
         "fileExists": isinstance(r.get("path"), str) and os.path.isfile(str(r["path"])),
         "fingerprint": r.get("fingerprint"),
         "nodeCount": r.get("nodeCount"),
+        "purged": purge is not None,
+        "purgedAt": purge.get("ts") if purge is not None else None,
     }
 
 
@@ -273,6 +276,11 @@ def _list_checkpoints(args: Mapping[str, Any], ctx: ServerContext) -> ServerResu
             "skippedLines": read.skipped_lines,
         }
     )
+
+
+def _purge(args: Mapping[str, Any], ctx: ServerContext) -> ServerResult:
+    purge = purge_saved_setups if args["kind"] == BATCH_KIND.name else purge_checkpoints
+    return purge(args, ctx)
 
 
 def _restore(args: Mapping[str, Any], ctx: ServerContext) -> ServerResult:
@@ -520,8 +528,8 @@ def register(registry: Registry) -> None:
                 "List the journal's checkpoints, newest first: id, time, kind ('batch' or "
                 "'timeline'), journal group, label, fingerprint and -- Batch: batch group, path, "
                 "fileExists, nodeCount; timeline: source {type, name, uid, wiretapId, parent}, "
-                "stash {uid, wiretapId, library, reel}, segmentCount, displayed, purged (its "
-                "stashed copy was deleted by journal.purge_checkpoints, or found gone by it: it "
+                "stash {uid, wiretapId, library, reel}, segmentCount, displayed. Both: "
+                "purged (journal.purge_checkpoints deleted what was saved, or found it gone: it "
                 "cannot be restored) and purgedAt. One page at a time."
             ),
             effect="read",
@@ -538,7 +546,27 @@ def register(registry: Registry) -> None:
             plan_use=_PLAN_USE_JOURNAL_PURGE_CHECKPOINTS,
             category="journal",
             description=(
-                "Delete the stashed copies of Timeline checkpoints from the checkpoint library "
+                "Delete what was saved for undo: with kind='timeline' (the default) the stashed "
+                "copies of Timeline checkpoints, with kind='batch' the Batch setups on disk. "
+                "kind='batch': the setups batch.checkpoint saved, also behind another op, in the "
+                "journal's `checkpoints` folder, saved MORE than `older_than_days` days ago; Flame "
+                "is not called. journal.revert and journal.restore_checkpoint of a deleted setup "
+                "are no longer possible; a setup older than 30 days usually has no journal record "
+                "left, so neither can use it anyway. `older_than_days` is at least 1. Result: "
+                "count, bytes, recorded (how many of them the journal still names), byBatch "
+                "[{batch, count, bytes, oldest, newest}] (batch null = "
+                "not known), candidates [{id, saved, bytes, batch, recorded, path}] (the "
+                f"{MAX_LISTED} oldest; candidatesTruncated), held (ids that a write with no known "
+                "end saved or loads: not deleted), unreadable [{id, reason}] (not deleted), "
+                "journalSkippedLines (above 0 a real run is refused), unknown (names in "
+                "the folder that batch.checkpoint "
+                "did not give: NEVER deleted), token. A real run adds purgedCount, purgedBytes, "
+                "notDeleted [{id, reason, usable}] (usable false = a part of it is "
+                "gone) and purgeRecord. Not while another server restores or loads one of these "
+                "setups: only what the journal said at the start is held. `groups` is refused. "
+                "dry_run, `token` "
+                "and asking the user are as below. "
+                "kind='timeline': delete the stashed copies from the checkpoint library "
                 "(flame.delete): the checkpoints of timeline.checkpoint, of the segment edits "
                 "behind them, of a restore's pre-restore copy, of desktop.delete and of an "
                 "in-place desktop.reformat. Only what the journal records is deleted, and only a "
@@ -548,7 +576,7 @@ def register(registry: Registry) -> None:
                 "the library (`dry_run`, the default, deletes nothing and reads Flame only). "
                 "`groups` and `older_than_days` cannot be given together (INVALID_ARGS). A group "
                 "id in `groups` that the journal holds no Timeline checkpoint for (a typo, or a "
-                "group that only has a Batch checkpoint: Batch setup files are not touched) is "
+                "group that only has a Batch checkpoint) is "
                 "INVALID_ARGS, named in the message; a group whose Timeline checkpoints are all "
                 "purged already is not refused: it adds no candidate and is listed in "
                 "result.groupsAlreadyPurged. Flame checks "
@@ -575,8 +603,8 @@ def register(registry: Registry) -> None:
                 "and journal.restore_checkpoint / journal.revert refuse to restore from them "
                 "('purged'), so a delete or an edit whose stash was purged can no longer be "
                 "undone. Not undoable. The journal's own 30-day cleanup keeps a journal file "
-                "that holds a checkpoint not purged yet. Batch setup files (on disk) are not "
-                "touched. A real run (dry_run=false) needs `token`: the value the dry run just "
+                "that holds a stashed copy not purged yet. A real run (dry_run=false) needs "
+                "`token`: the value the dry run just "
                 "returned (result.token, a digest of the candidate list). Without it, or when "
                 "the candidates changed since (or older_than_days or groups differ; the order of "
                 "groups does not matter), nothing is deleted "
@@ -587,6 +615,17 @@ def register(registry: Registry) -> None:
             effect="destructive",
             undo="unsupported",
             params=(
+                OperationParam(
+                    name="kind",
+                    type="string",
+                    description=(
+                        "timeline (the default): stashed copies in the checkpoint library. batch: "
+                        "saved Batch setups on disk."
+                    ),
+                    required=False,
+                    default=TIMELINE_KIND.name,
+                    enum=(TIMELINE_KIND.name, BATCH_KIND.name),
+                ),
                 OperationParam(
                     name="older_than_days",
                     type="number",
@@ -625,14 +664,14 @@ def register(registry: Registry) -> None:
                     name="token",
                     type="string",
                     description=(
-                        "result.token of a dry run with the same older_than_days / groups; "
+                        "result.token of a dry run with the same kind / older_than_days / groups; "
                         "required when dry_run is false."
                     ),
                     required=False,
                     non_empty=True,
                 ),
             ),
-            server_handler=purge_checkpoints,
-            precheck=groups_precheck,
+            server_handler=_purge,
+            precheck=purge_precheck,
         )
     )

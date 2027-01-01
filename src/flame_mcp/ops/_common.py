@@ -56,7 +56,8 @@ def build_source(*blocks: str) -> str:
 def list_result_src(items_var: str, total_var: str, offset_var: str) -> str:
     """`{"total", "offset", "shown", "truncated", "items"}`,
     shared by every listing op. `total` is the count before paging (after any
-    type filter); `truncated` means more items follow this page."""
+    type filter); `truncated` means more items follow this page, and only then `nextOffset` is
+    the offset of the next one."""
     return "\n".join(
         [
             "_result = {",
@@ -66,6 +67,8 @@ def list_result_src(items_var: str, total_var: str, offset_var: str) -> str:
             f"    'truncated': {offset_var} + len({items_var}) < {total_var},",
             f"    'items': {items_var},",
             "}",
+            "if _result['truncated']:",
+            f"    _result['nextOffset'] = {offset_var} + len({items_var})",
         ]
     )
 

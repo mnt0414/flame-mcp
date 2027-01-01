@@ -278,6 +278,7 @@ class PurgeRecord(TypedDict):
     type: str
     id: str
     ts: str
+    kind: NotRequired[str]
     olderThanDays: Any
     groups: Any
     library: Any

@@ -33,6 +33,8 @@ from mcp.client.session import ClientSession
 from conftest import shared_registry
 from flame_mcp import agent_context, applog, errors, selectors, transport
 from flame_mcp import server as server_mod
+from flame_mcp.compact import ResponseMode
+from flame_mcp.plan_step import MAX_PLAN_STEPS
 from flame_mcp.policy import Policy
 from flame_mcp.registry import Registry
 from flame_mcp.server import create_server
@@ -844,6 +846,19 @@ RESPONSE_FIELD_NAMES = {"journal.changed", "journal.group", "batch.resolved", "t
 def _op_like_names(text: str, registry: Registry) -> set[str]:
     categories = set(registry.list_categories())
     return {token for token in _OP_NAME_PATTERN.findall(text) if token.split(".")[0] in categories}
+
+
+@pytest.mark.parametrize("mode", ["full", "compact"])
+def test_instructions_say_to_send_several_writes_as_one_plan(mode: ResponseMode) -> None:
+    text = server_mod.instructions_for(mode)
+    sentence = (
+        "Several writes to one Batch group or one sequence: send them as the steps of one "
+        f"plan.run (up to {MAX_PLAN_STEPS}). A checkpointed write on its own saves the group or "
+        "copies the sequence first; a plan does it once."
+    )
+    assert sentence in text
+    assert text.index(sentence) < text.index("plan.for_each")
+    assert len(text.encode("utf-8")) <= server_mod.MAX_INSTRUCTIONS_BYTES
 
 
 def test_every_op_the_instructions_name_is_registered() -> None:

@@ -313,8 +313,10 @@ def _register_add_media(registry: Registry) -> None:
                 OperationParam(
                     name="name",
                     type="string",
-                    description="A name for the media node that no node of the group has.",
+                    description="A name for the media node that no node of the group has, without "
+                    "a control character such as a newline.",
                     non_empty=True,
+                    no_control=True,
                 ),
             ),
             accepts=("node",),

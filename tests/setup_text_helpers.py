@@ -84,9 +84,22 @@ def gmask(
     )
 
 
+def camera(name: str = "Default", distance: float = 1483.637695312) -> str:
+    """The camera of a frame that is 1080 high."""
+    channels = [
+        line_channel("position/z", distance),
+        line_channel("near", 1),
+        line_channel("far", 10000),
+        line_channel("fov", 40),
+    ]
+    body = "\n".join(channels)
+    return f"Node Camera\n\tName {name}\n\tSpecifics\n\t{{\n{body}\n\t\tChannelEnd\n\t}}\nEnd"
+
+
 def mask_text(*nodes: str) -> str:
     header = (
-        "Module Mask\nProgram Flame\nVersion 2025.2.4\n\nFrameWidth 1920\nFrameHeight 1080\n\n"
+        "Module Mask\nProgram Flame\nVersion 2025.2.4\n\nFrameWidth 1920\nFrameHeight 1080\n"
+        "FrameAspectRatio 1.777777791\n\n"
         "\tTopLevelChannel\n\t\tChannel mask1\n\t\t\tUncollapsed\n\t\t\tEnd\n"
     )
     footer = "ConcreteEnd\n" + line_channel("output/gain", 2) + "\n"

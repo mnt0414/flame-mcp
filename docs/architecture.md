@@ -224,6 +224,12 @@ An earlier design had handler threads call `flame.schedule_idle_event` directly.
 
 The present design has handler threads only put requests on a Python queue. A timer on the main thread takes requests from the queue and calls `schedule_idle_event` itself. With this design, two stress runs of 2,000 requests each (four threads, 500 requests per thread) completed without a freeze.
 
+### References to `None`
+
+Flame runs Python 3.11, where `None` is counted like any other object: at zero references Python aborts, and Flame with it. On Flame 2025.2.4 and 2026.2.3, `PyAttribute.get_value()` drops one reference too many each time the value is `None`, for example for `scaling_presets_value` of a Clip node or `in_mark` of a Render node. Flame starts with 40,000 to 50,000 references. A checkpoint reads every attribute of every node, so each one costs a Batch group one reference or more for every node that has such an attribute.
+
+The bridge adds 4,000,000 references when it starts and reads the count at every tick of the relay timer. When the count is 2,000,000 below its highest value, the bridge puts the difference back and writes a warning to `bridge.log`. It does so at most 50 times, then writes an error that asks for a restart of Flame. It does not take the references away when it stops, because that would bring the count down again. With Python 3.12 or later it does nothing: there the count of `None` never changes.
+
 ### How a request reaches the main thread
 
 ```text
@@ -422,7 +428,7 @@ There are two kinds of checkpoint:
 | Batch | A Batch group | A setup file in `journal/checkpoints/`, plus a record with the group's fingerprint. |
 | Timeline | A sequence or clip on the Desktop | A copy in a stash reel (`timeline_YYMMDD`, the date of the checkpoint) of the library `flame_mcp_checkpoints`. `FLAME_MCP_CHECKPOINT_LIBRARY` sets another library name. |
 
-Checkpoint files and stashed copies stay until a person removes them or `journal.purge_checkpoints` deletes stashed copies. Each kind has limits on what a restore brings back. The description of each operation states them, and [safety.md](safety.md#what-each-undo-class-restores) summarizes them.
+Checkpoint files and stashed copies stay until a person removes them or `journal.purge_checkpoints` deletes them. Each kind has limits on what a restore brings back. The description of each operation states them, and [safety.md](safety.md#what-each-undo-class-restores) summarizes them.
 
 ## Diagnostics
 

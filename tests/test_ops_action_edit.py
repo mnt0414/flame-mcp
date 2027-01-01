@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from fake_media_tree import PyActionNode, PyCoNode
-from journal_test_helpers import Rig, make_rig
+from journal_test_helpers import BG1, Rig, make_rig
 from rig_fixtures import rig_fixture
 from test_ops_action_p23b import (
     ACTION,
@@ -173,6 +173,54 @@ def test_a_media_name_another_node_has_is_said(rig: Rig) -> None:
     assert rig.do("action.add_media", {"target": ACTION})["result"]["media"] == "media1"
     env = rig.do("action.add_media", {"target": other})
     assert env["ok"] is True and "does not tell them apart" in str(env["degraded"])
+
+
+@pytest.mark.parametrize("char", ["\n", "\t", "\x00", "\x1b", "\x7f"])
+@pytest.mark.parametrize(
+    ("op", "args"),
+    [
+        ("node.create", {"target": BG1, "type": "Blur", "name": "a%sb"}),
+        ("action.add_media", {"target": ACTION, "name": "a%sb"}),
+        ("node.set_attributes", {"target": ACTION, "values": {"name": "a%sb"}}),
+        (
+            "action.set_attributes",
+            {
+                "target": {"kind": "action_node", "node": ACTION, "name": "axis1"},
+                "values": {"name": "a%sb"},
+            },
+        ),
+    ],
+)
+def test_a_node_name_with_a_control_character_is_refused_and_nothing_is_sent(
+    rig: Rig, op: str, args: dict[str, Any], char: str
+) -> None:
+    def filled(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: filled(item) for key, item in value.items()}
+        return value.replace("%s", char) if isinstance(value, str) else value
+
+    env = rig.do(op, filled(args))
+    assert env["ok"] is False and env["errorCode"] == "INVALID_ARGS", env
+    assert f"U+{ord(char):04X}" in env["error"] and char not in env["error"]
+    assert rig.exec.calls == [] and rig.records() == []
+
+
+def test_revert_puts_back_an_old_name_that_has_a_control_character(rig: Rig) -> None:
+    node = action_node(rig)
+    old = "act\n1"
+    node.name.set_value(old)
+    env = rig.do(
+        "node.set_attributes", {"target": {**ACTION, "name": old}, "values": {"name": "clean"}}
+    )
+    assert env["ok"] is True, env
+    back = rig.do("journal.revert", {"group": env["journal"]["group"]})
+    assert back["ok"] is True, back
+    assert node.name.get_value() == old
+
+
+def test_a_comment_of_a_node_may_have_lines(rig: Rig) -> None:
+    env = rig.do("node.set_attributes", {"target": ACTION, "values": {"note": "one\ntwo"}})
+    assert "control character" not in str(env.get("error"))
 
 
 def test_add_media_refuses_a_name_that_is_taken(rig: Rig) -> None:

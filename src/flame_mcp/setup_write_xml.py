@@ -8,12 +8,14 @@ judged, is `setup_write`. No Flame here."""
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import replace
+from functools import cached_property
 from typing import Final
 from xml.sax.saxutils import quoteattr
 
-from flame_mcp import setup_places
+from flame_mcp import setup_names, setup_places
 from flame_mcp.setup_channels import Channel, SetupFormatError, number, parse
 from flame_mcp.setup_places import CHANNEL, FOLDERS, Element
 from flame_mcp.setup_ranges import Range, range_of
@@ -21,9 +23,11 @@ from flame_mcp.setup_unwritable import why_refused
 from flame_mcp.setup_write import (
     LEVELS,
     UNWRITABLE_FIELDS,
+    Asked,
     Change,
     Constant,
     Keys,
+    Option,
     Place,
     Points,
     ScaleOffset,
@@ -64,6 +68,8 @@ NO_SOURCE_SIZE: Final[str] = (
     "width and height of the source clip in pixels"
 )
 MAX_PLACES_NAMED: Final[int] = 5
+A_FOLDER: Final[str] = "it is a folder of other channels"
+NO_CURVE: Final[str] = "it is not a colour curve"
 
 
 def own_files(names: Iterable[str], has_channels: Callable[[str], bool]) -> list[str]:
@@ -78,6 +84,78 @@ def own_files(names: Iterable[str], has_channels: Callable[[str], bool]) -> list
 
 
 # --- what is asked for
+
+
+class _Writable:
+    """What a call could write in this setup, by the name to ask for. For the refusals only."""
+
+    def __init__(self, data: bytes, places: Mapping[str, Element]) -> None:
+        self.data = data
+        self.places = places
+
+    @cached_property
+    def headings(self) -> frozenset[str]:
+        return _headings(self.places)
+
+    @cached_property
+    def curves(self) -> dict[str, str]:
+        """Name -> place."""
+        return self._channels(Points(()))
+
+    @cached_property
+    def channels(self) -> dict[str, str]:
+        """As `curves`, those with a value over time."""
+        return self._channels(Constant(0))
+
+    @cached_property
+    def settings(self) -> list[str]:
+        return [
+            place
+            for place, element in self.places.items()
+            if element.tag != CHANNEL
+            and setup_places.why_no_setting(place, element) is None
+            and why_refused(place, self.places) is None
+        ]
+
+    def _channels(self, probe: Change) -> dict[str, str]:
+        channels = {p: e for p, e in self.places.items() if e.tag == CHANNEL}
+        count = Counter(e.attributes.get("Name") for e in channels.values())
+        out = {}
+        for place, element in channels.items():
+            body = self.data[element.inside : element.inside_end].decode()
+            why = _why_not(place, body, probe, self.places, self.headings)
+            if why or why_refused(place, self.places):
+                continue
+            name = element.attributes.get("Name")
+            out[name if name and count[name] == 1 else place] = place
+        return out
+
+    def like(self, name: str, asked: Asked) -> str:
+        """The names most like `name` that take what was asked for."""
+        if isinstance(asked, Points):
+            curves = list(self.curves)
+            return setup_names.did_you_mean(name, curves) or setup_names.the_curves(curves)
+        names = [] if isinstance(asked, Switch | Option) else list(self.channels)
+        names += [] if isinstance(asked, Keys | ScaleOffset) else self.settings
+        return setup_names.did_you_mean(name, names)
+
+    def instead(self, place: str, why: str) -> str:
+        """The channels to give after a refusal of the one at `place`, or nothing."""
+        if why == A_FOLDER:
+            inside = [n for n, p in self.channels.items() if p.startswith(f"{place}/")]
+            return setup_names.one_inside(inside)
+        return setup_names.the_curves(self.curves) if why == NO_CURVE else ""
+
+
+def _headings(places: Mapping[str, Element]) -> frozenset[str]:
+    """Every place that a channel is under."""
+    out: set[str] = set()
+    for place, element in places.items():
+        above = place.rpartition("/")[0] if element.tag == CHANNEL else ""
+        while above and above not in out:
+            out.add(above)
+            above = above.rpartition("/")[0]
+    return frozenset(out)
 
 
 def _find(name: str, places: Mapping[str, Element]) -> str:
@@ -99,16 +177,18 @@ def _find(name: str, places: Mapping[str, Element]) -> str:
     raise SetupFormatError(f"there is no {what} {name!r}")
 
 
-def _resolve(
-    names: Iterable[str], places: Mapping[str, Element]
-) -> tuple[dict[str, str], list[str]]:
+def _resolve(asked: Mapping[str, Asked], writable: _Writable) -> tuple[dict[str, str], list[str]]:
+    places = writable.places
     found: dict[str, str] = {}
-    problems = []
-    for name in names:
+    problems: list[str] = []
+    for name in asked:
         try:
             place = _find(name, places)
         except SetupFormatError as exc:
-            problems.append(str(exc))
+            known = any(e.attributes.get("Name") == name for e in places.values())
+            many = known or len(problems) >= setup_names.MAX_HINTS
+            like = "" if many else writable.like(name, asked[name])
+            problems.append(f"{exc}{like}")
             continue
         if place in found.values():
             problems.append(f"{name!r} is the same element as another one asked for")
@@ -116,9 +196,10 @@ def _resolve(
     return found, problems
 
 
-def resolve(text: str, names: Iterable[str]) -> dict[str, str]:
+def resolve(text: str, asked: Mapping[str, Asked]) -> dict[str, str]:
     """The place of each name. Raises `SetupFormatError` and names every one without one."""
-    found, problems = _resolve(names, setup_places.places(text.encode()))
+    data = text.encode()
+    found, problems = _resolve(asked, _Writable(data, setup_places.places(data)))
     if problems:
         raise SetupFormatError("; ".join(problems))
     return found
@@ -173,25 +254,28 @@ def _new_body(body: str, change: Constant | Keys | ScaleOffset | Points) -> str:
     return own[:at] + new + own[at:]
 
 
-def _why_not(place: str, body: str, change: Change, places: Mapping[str, Element]) -> str | None:
+def _why_not(
+    place: str,
+    body: str,
+    change: Change,
+    places: Mapping[str, Element],
+    headings: Collection[str],
+) -> str | None:
     if "<!--" in body or "<![CDATA[" in body:
         return "it is not laid out as this op knows it"
     own = _KEYS.sub("", body)
     held = [why for field, why in UNWRITABLE_FIELDS.items() if field in _TAG.findall(own)]
     if held:
         return " and ".join(held)
-    heads_others = any(
-        other.startswith(f"{place}/") for other, element in places.items() if element.tag == CHANNEL
-    )
-    if places[place].parent_tag in FOLDERS or heads_others:
-        return "it is a folder of other channels"
+    if places[place].parent_tag in FOLDERS or place in headings:
+        return A_FOLDER
     if places[place].parent_tag.endswith(SHAPE_CHANNELS):
         return "its values number the shapes of a curve or a matrix, they are not the setting"
     is_curve = "<DeleteLock>" in body
     if is_curve and not isinstance(change, Points):
         return "it is a colour curve: give its points"
     if isinstance(change, Points) and not is_curve:
-        return "it is not a colour curve"
+        return NO_CURVE
     if isinstance(change, Switch):
         return "it takes a number, not true or false"
     if len(_VALUE.findall(own)) > 1:
@@ -208,13 +292,12 @@ def _out_of_range(body: str, change: Change, limits: Range) -> str | None:
     return next((why for why in map(limits.why_not, values) if why), None)
 
 
-def _new_channel(
-    data: bytes, place: str, change: Change, places: Mapping[str, Element]
-) -> bytes | str:
+def _new_channel(writable: _Writable, place: str, change: Change) -> bytes | str:
     """The channel as it will be, or why it cannot be written."""
+    data, places = writable.data, writable.places
     element = places[place]
     body = data[element.inside : element.inside_end].decode()
-    why = _why_not(place, body, change, places)
+    why = _why_not(place, body, change, places, writable.headings)
     if why is not None:
         return why
     assert not isinstance(change, Switch)
@@ -223,9 +306,8 @@ def _new_channel(
     return why or setup_places.with_inside(data, element, new.encode())
 
 
-def _new_setting(
-    data: bytes, place: str, change: Change, places: Mapping[str, Element]
-) -> bytes | str:
+def _new_setting(writable: _Writable, place: str, change: Change) -> bytes | str:
+    data, places = writable.data, writable.places
     element = places[place]
     why = setup_places.why_no_setting(place, element)
     if why is not None:
@@ -263,13 +345,15 @@ def edit(text: str, changes: Mapping[str, Change]) -> str:
     that cannot be written."""
     data = text.encode()
     places = setup_places.places(data)
-    found, problems = _resolve(changes, places)
+    writable = _Writable(data, places)
+    found, problems = _resolve(changes, writable)
     new: list[tuple[Element, bytes]] = []
     for name, place in found.items():
         make = _new_channel if places[place].tag == CHANNEL else _new_setting
-        made = why_refused(place, places) or make(data, place, changes[name], places)
+        made = why_refused(place, places) or make(writable, place, changes[name])
         if isinstance(made, str):
-            problems.append(f"{name!r} cannot be written: {made}")
+            instead = writable.instead(place, made) if len(problems) < setup_names.MAX_HINTS else ""
+            problems.append(f"{name!r} cannot be written: {made}{instead}")
         else:
             new.append((places[place], made))
     if problems:

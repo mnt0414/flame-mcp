@@ -11,7 +11,7 @@ from flame_mcp import setup_shape_write as ssw
 from flame_mcp import setup_write
 from flame_mcp.setup_channels import SetupFormatError
 from flame_mcp.setup_shapes import read_mask
-from setup_text_helpers import SQUARE, axis, gmask, line_channel, mask_text
+from setup_text_helpers import SQUARE, axis, camera, gmask, line_channel, mask_text
 
 RECT: list[dict[str, Any]] = [
     {"x": -30, "y": -10},
@@ -33,7 +33,7 @@ def flame_mask(name: str = "gmask1", *args: Any, closure: int = 0, **kwargs: Any
     return text.replace("\t\tChannel shape", f"\t\tClosure {closure}\n\t\tChannel shape", 1)
 
 
-EMPTY = mask_text(axis("axis1", [line_channel("position/x", 3)]), flame_mask(points=()))
+EMPTY = mask_text(camera(), axis("axis1", [line_channel("position/x", 3)]), flame_mask(points=()))
 DRAWN = mask_text(flame_mask(closure=1))
 
 
@@ -319,3 +319,62 @@ def test_a_gradient_is_written_beside_keyed_shapes() -> None:
 
 def test_a_place_in_single_precision_is_the_same_place() -> None:
     assert ssw._same_place(300.3, 300.29998779296875) and not ssw._same_place(300.3, 300.31)
+
+
+def camera_values(text: str) -> list[tuple[str, float]]:
+    found = []
+    for part in text.split("\nNode Camera\n")[1:]:
+        values = re.findall(r"Channel (\S+)\n\s*Extrapolation \S+\n\s*Value (\S+)", part)
+        found += [(name, float(value)) for name, value in values[:4]]
+    return found
+
+
+@pytest.mark.parametrize(
+    ("size", "distance"),
+    # what Flame itself saves for a frame of that height
+    [((2400, 1350), 1854.547119141), ((1080, 1920), 2637.578125), ((5206, 2932), 4027.801757812)],
+)
+def test_the_cameras_follow_the_height_of_the_frame(size: tuple[int, int], distance: float) -> None:
+    text = mask_text(
+        camera(),
+        camera("Object", distance=0),
+        axis("a", [line_channel("position/z", 7)]),
+        gmask("m"),
+    )
+    changed = ssw.with_frame(text, *size)
+    ratio = size[1] / 1080
+    ends = [("near", ratio), ("far", 10000 * ratio), ("fov", 40)]
+    wanted = [("position/z", distance), *ends, ("position/z", 0), *ends]
+    got = camera_values(changed)
+    assert [name for name, _ in got] == [name for name, _ in wanted]
+    assert [v for _, v in got] == pytest.approx([v for _, v in wanted], rel=1e-6)
+    assert line_channel("position/z", 7) in changed and gmask("m") in changed
+
+
+def test_a_frame_of_the_same_height_leaves_the_cameras() -> None:
+    text = mask_text(camera(), gmask("m"))
+    assert ssw.with_frame(text, 1440, 1080).split("\nNode ")[1:] == text.split("\nNode ")[1:]
+
+
+NEAR = line_channel("near", 1)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "said"),
+    [
+        (NEAR, line_channel("near", 1, [(1, 1), (5, 2)]), "single constant near"),
+        (NEAR, line_channel("nearby", 1), "single constant near"),
+        (NEAR, NEAR + "\n" + NEAR, "single constant near"),
+        ("Value 10000", "Uncollapsed", "single constant far"),
+        ("Value 10000", "Value ten", "not a number"),
+        ("Node Camera", "Node CameraStereo", "no camera"),
+        ("FrameHeight 1080", "FrameHeight 0", "FrameHeight"),
+    ],
+)
+def test_a_frame_is_not_changed_when_the_cameras_cannot_follow(
+    old: str, new: str, said: str
+) -> None:
+    text = mask_text(camera(), gmask("m"))
+    assert text.count(old) == 1
+    with pytest.raises(SetupFormatError, match=said):
+        ssw.with_frame(text.replace(old, new), 2400, 1350)

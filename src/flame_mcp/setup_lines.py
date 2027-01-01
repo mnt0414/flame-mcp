@@ -13,7 +13,7 @@ from typing import Final
 
 from flame_mcp import setup_places, setup_write, setup_write_xml
 from flame_mcp.setup_channels import Channel, SetupFormatError, number
-from flame_mcp.setup_write import Change, Constant, Place, Switch, as_text
+from flame_mcp.setup_write import Asked, Change, Constant, Place, Switch, as_text
 
 SETTINGS: Final[tuple[str, ...]] = ("HiddenFlag", "BlendingMode", "OpType")
 """The lines of a layer that are a switch or a menu; the others name it and its inputs."""
@@ -41,9 +41,9 @@ def settings(text: str) -> dict[str, bool | float]:
     }
 
 
-def resolve(text: str, names: Iterable[str]) -> dict[str, str]:
+def resolve(text: str, asked: Mapping[str, Asked]) -> dict[str, str]:
     """A name is its own place here."""
-    return {name: name for name in names}
+    return {name: name for name in asked}
 
 
 def _new_setting(place: str, change: Change) -> str:
@@ -79,7 +79,7 @@ def edit(text: str, changes: Mapping[str, Change]) -> str:
     channels = {name: change for name, change in changes.items() if name not in places}
     edited = "\n".join(lines)
     try:
-        edited = setup_write.edit(edited, None, channels)
+        edited = setup_write.edit(edited, None, channels, places)
     except SetupFormatError as exc:
         problems.append(str(exc))
     if problems:
@@ -111,7 +111,7 @@ class Form:
     """How one form of a node's own setup is read and rewritten."""
 
     edit: Callable[[str, Mapping[str, Change]], str]
-    resolve: Callable[[str, Iterable[str]], dict[str, str]]
+    resolve: Callable[[str, Mapping[str, Asked]], dict[str, str]]
     by_place: Callable[[str, Iterable[str]], dict[Place, Channel | None]]
     settings: Callable[[str], dict[str, bool | float]]
     outside: Callable[[str, Iterable[str]], str]

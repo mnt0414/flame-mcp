@@ -2,6 +2,36 @@
 
 All notable changes to flame-mcp are recorded here.
 
+## 0.7.0
+
+122 operations in 13 categories, the same as in 0.6.0. This release fixes two ways in which Flame could quit, and stops the points of a GMask Tracer from moving when Flame renders.
+
+**Calls that need a change:** `action.write_shape` on a GMask Tracer now needs `frame_size`. A call without it is refused and writes nothing.
+
+The bridge changed. To update from 0.6.0, quit Flame, install the server and the bridge again, and restart your MCP client (see [Update](https://github.com/mnt0414/flame-mcp#update) in the README).
+
+### Added
+
+- `journal.purge_checkpoints` with `kind="batch"`: deletes the Batch setups saved for undo that are older than `older_than_days` (30 by default). Until now they stayed on disk for good. It starts with a dry run that says how many there are and how much space they take, and deletes only with the token of that dry run.
+- A listing cut by the default limit says so: the result of most listings has `nextOffset`, and `degraded` says how many of how many items came back when the call gave no `limit`.
+- `node.write_channels` says what to give instead when it refuses a name: the names most like one that is not there and take the same kind of change (`there is no channel 'gain' (did you mean 'master/gain' ...?)`), the channels in a folder, and the colour curves of the node when points are given for a channel that is not one.
+- `journal.targetTypeChanged` (`result.timeline.typeChanged` in `plan.run`, `typeChanged` on the item's group in `plan.for_each`) and a note when the sequence or clip that was written is of another type afterwards.
+
+### Changed
+
+- **`action.write_shape` needs `frame_size` for a GMask Tracer**: the width and height of the picture the points were measured on. A Tracer without points in any of its masks gets that frame in the same write: a new one has 1920 x 1080 whatever is wired to it, and Flame scaled the points when it rendered. In every other case a size that is not the frame of the node, or a call without one, is refused and writes nothing (`PRECONDITION_UNMET`, with the node's frame in `result.frameSize`). For an Action it is optional and checked when given.
+- The instructions the client reads on connecting, and the descriptions of the Batch writes, say to send several writes to one Batch group or sequence as one `plan.run`: it saves the group once, not once for each write.
+
+### Fixed
+
+- `node.set_attributes` no longer ends Flame when it writes `bit_depth` of a Render node in a Batch group that is not the current one (measured on Flame 2025.2.4 and 2026.2.3). There it now changes the bit depth through the node's setup. `journal.revert` of such a write does the same.
+- `flame_version_info`, `journal.revert` and the other calls that read the journal took about 30 s and 12 GB of memory after two days of heavy work in large Batch groups (a journal of 1.3 GB). They read all that each checkpoint recorded about its group. They now leave that part in the file until a restore needs it: about 3 s and 1 GB for the same journal.
+- `journal.revert` and `journal.restore_checkpoint` put back a clip that `segment.trim` turned into a sequence. They refused because the type was another one.
+- `node.save_setup` of a Resize & Crop, Colour Correct or Colour Warper node reported a failure although the files were written: none of them is named after the node type. It now takes the one file that ends in `_node`, and `result.pathRule` says so.
+- Flame could quit without warning after hours of work, with `none_dealloc: deallocating None` in its shell log. Flame's own API drops one reference to Python's `None` too many each time it returns an attribute whose value is `None` (measured on Flame 2025.2.4 and 2026.2.3), and this server reads every attribute of a Batch group before each write, so a large group used up the count that Flame starts with. The bridge now adds references when it starts, which takes about 0.6 s, watches the count, and puts back what was lost. This is in the bridge: install it again to get it (see [Update](https://github.com/mnt0414/flame-mcp#update) in the README).
+- `journal.revert` of a `render.batch` with `nodes`: when Flame's answer to the render was lost, a node that is still bypassed may have been bypassed by someone after the render. The revert took that bypass off. It now changes nothing and names the nodes, and takes the bypass off with `force=true`.
+- `node.create`, `action.add_media`, `node.set_attributes` and `action.set_attributes` refuse a node name that holds a control character, such as a newline or a tab (`INVALID_ARGS`).
+
 ## 0.6.0
 
 122 operations in 13 categories, 10 more than in 0.5.1. The assistant can now work on what is inside a Batch node: the values, keyframes, menus and colour curves, the points of a GMask, and the inner nodes of an Action. `render.batch` can render only the nodes you name, and replacing a segment keeps its colour.

@@ -38,6 +38,11 @@ PITFALLS: Final[tuple[Mapping[str, str], ...]] = (
         "eval.run code has to do it itself (measured in a call of its own).",
     },
     {
+        "text": "Do not set bit_depth of a Render node in a Batch group that is not the current "
+        "one in eval.run code: Flame quits (measured on Flame 2025.2.4 and 2026.2.3). "
+        "node.set_attributes writes it through the node's setup there.",
+    },
+    {
         "text": "A sequence whose bit depth differs from its media gets a Resize on those segments "
         "from Flame, automatically. On Flame 2026.2.3, Flame refused to delete that Resize; on "
         "every version segment.delete_effect refuses it up front, for safety. "

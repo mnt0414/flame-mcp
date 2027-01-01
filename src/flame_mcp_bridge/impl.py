@@ -32,6 +32,7 @@ import queue
 import re
 import socket
 import stat
+import sys
 import threading
 import time
 import traceback
@@ -84,6 +85,16 @@ RELAY_INTERVAL_MS: Final[int] = 10
 # response and close their own connection, before stop() force-closes whatever is
 # left. stop() runs on the main thread (app_exited), so this must stay short.
 STOP_HANDLER_JOIN_TOTAL_S: Final[float] = 1.0
+
+# `PyAttribute.get_value()` of Flame drops one reference to None too many whenever the value is
+# None (measured on 2025.2.4 and 2026.2.3). Up to Python 3.11 None is counted like any object;
+# Flame starts with 40,000 to 50,000 references to it, and at 0 Python aborts and Flame with it.
+NONE_HEADROOM: Final[int] = 4_000_000
+NONE_REFILL_BELOW: Final[int] = 2_000_000
+"""How far the count may fall from its highest value before it is put back there."""
+NONE_MAX_REFILLS: Final[int] = 50
+NONE_IMMORTAL_SINCE: Final[tuple[int, int]] = (3, 12)
+NONE_STATE_ATTR: Final[str] = "_flame_mcp_none_guard"
 
 
 def _default_root() -> Path:
@@ -403,6 +414,86 @@ def _default_make_timer() -> _TimerProtocol:
     return cast(_TimerProtocol, QTimer())
 
 
+def _none_refs() -> int:
+    return sys.getrefcount(None)
+
+
+def _add_none_refs(count: int) -> None:
+    import ctypes
+
+    # By index: a function object of its own, not the one other hooks may have set up differently.
+    add = ctypes.pythonapi["Py_IncRef"]
+    # Without argtypes ctypes passes None as NULL, and Py_IncRef(NULL) does nothing.
+    add.argtypes = [ctypes.py_object]
+    add.restype = None
+    for _ in range(count):
+        add(None)
+
+
+class _NoneGuard:
+    """Keeps the reference count of None far from 0. Main thread only.
+
+    The references it adds are never given back: Flame aborted at exit when they were.
+    The state is kept on `sys`, so that a reload of this module does not add the headroom again.
+    """
+
+    def __init__(
+        self,
+        logger: logging.Logger,
+        read: Callable[[], int] = _none_refs,
+        add: Callable[[int], None] = _add_none_refs,
+        python: tuple[int, ...] = sys.version_info[:2],
+    ) -> None:
+        self._logger = logger
+        self._read = read
+        self._add = add
+        self._is_needed = python[:2] < NONE_IMMORTAL_SINCE
+
+    def start(self) -> None:
+        if not self._is_needed or hasattr(sys, NONE_STATE_ATTR):
+            return
+        before = self._read()
+        if self._raise_by(NONE_HEADROOM):
+            state = {"peak": self._read(), "refills": 0}
+            setattr(sys, NONE_STATE_ATTR, state)
+            self._logger.info("None references: %d at start, %d now", before, state["peak"])
+
+    def check(self) -> None:
+        state = getattr(sys, NONE_STATE_ATTR, None)
+        if state is None or not self._is_needed:
+            return
+        now = self._read()
+        state["peak"] = max(state["peak"], now)
+        missing = state["peak"] - now
+        if missing < NONE_REFILL_BELOW or state["refills"] >= NONE_MAX_REFILLS:
+            return
+        state["refills"] += 1
+        if self._raise_by(min(missing, NONE_HEADROOM)):
+            self._logger.warning(
+                "None references: %d were lost, put back (%d of %d)",
+                missing,
+                state["refills"],
+                NONE_MAX_REFILLS,
+            )
+        else:
+            state["refills"] = NONE_MAX_REFILLS
+        if state["refills"] >= NONE_MAX_REFILLS:
+            self._logger.error("None references: no more are put back; restart Flame soon")
+
+    def _raise_by(self, count: int) -> bool:
+        before = self._read()
+        try:
+            self._add(count)
+        except Exception:  # Flame works without the guard, as it did before
+            self._logger.exception("None references could not be added")
+            return False
+        added = self._read() - before
+        if added < count // 2:
+            self._logger.error("None references: %d were added, %d asked for", added, count)
+            return False
+        return True
+
+
 class _RequestState:
     """QUEUED -> RUNNING -> DONE, or QUEUED -> CANCELLED (a cancelled request never runs)."""
 
@@ -429,6 +520,7 @@ class Bridge:
         log_path: Path | None = None,
         make_timer: Callable[[], _TimerProtocol] | None = None,
         app_root: Path | None = None,
+        guards_none: bool = False,
     ) -> None:
         self._app_root = app_root
         self._schedule = schedule
@@ -451,6 +543,7 @@ class Bridge:
         effective_log_path = log_path if log_path is not None else _default_log_path()
         self._log_dir = effective_log_path.parent
         self._logger = _make_logger(effective_log_path)
+        self._none_guard = _NoneGuard(self._logger) if guards_none else None
         self._connections: set[socket.socket] = set()
         # Which handler thread owns each live connection, so stop() can join them
         # (bounded) instead of closing out from under a handler that is still
@@ -515,6 +608,8 @@ class Bridge:
         os.chmod(self._results_dir, RUN_DIR_MODE)
         self._cleanup_stale_results()
         self._relay_queue = queue.SimpleQueue()
+        if self._none_guard is not None:
+            self._none_guard.start()
         self._timer = self._start_relay_timer()
         self._stop_event.clear()
         self._accept_thread = threading.Thread(
@@ -1010,6 +1105,8 @@ class Bridge:
         if threading.current_thread() is not threading.main_thread():
             self._logger.error("relay tick invoked off the main thread; skipping")
             return
+        if self._none_guard is not None:
+            self._none_guard.check()
         pending_count = self._relay_queue.qsize()
         for _ in range(pending_count):
             try:
@@ -1171,6 +1268,7 @@ def start(
         log_path=Path(log_path) if log_path else None,
         make_timer=make_timer,
         app_root=_default_root() if not (run_dir or results_dir or log_path) else None,
+        guards_none=True,
     )
     bridge.start()
     return bridge

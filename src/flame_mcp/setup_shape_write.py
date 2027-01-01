@@ -9,13 +9,15 @@ here."""
 from __future__ import annotations
 
 import math
+import re
+import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import Any, Final
 
 from flame_mcp import setup_write
-from flame_mcp.setup_channels import SetupFormatError
+from flame_mcp.setup_channels import SetupFormatError, number
 from flame_mcp.setup_shapes import (
     NUMBERS_PER_GRADIENT,
     NUMBERS_PER_POINT,
@@ -40,6 +42,7 @@ _WRITTEN: Final[Mapping[str, str]] = {
 }
 """Written with the points: a new GMask has 0 for the second. The first is `no` until Flame has
 loaded the mask once; the angles are degrees either way. The reason is for when it does not hold."""
+_CAMERA_CHANNELS: Final[tuple[str, ...]] = ("position/z", "near", "far")
 MAX_GRADIENT: Final[int] = 200
 AT_TOLERANCE: Final[float] = 1e-5
 _POINT_FIELDS: Final[frozenset[str]] = frozenset({"x", "y", "in", "out"})
@@ -270,6 +273,71 @@ def _held_outside(text: str, name: str) -> str:
         raise SetupFormatError(f"the shapes repeat outside their keys (Extrapolation {value})")
     lines[at] = f"{tab}Extrapolation constant"
     return "\n".join(lines)
+
+
+def _single(value: float) -> str:
+    """The number as Flame saves it: single precision, nine decimals."""
+    (single,) = struct.unpack("f", struct.pack("f", value))
+    return f"{single:.9f}"
+
+
+def with_frame(text: str, width: int, height: int) -> str:
+    """`text` with the frame in its header set to a picture of square pixels, and the cameras with
+    it. The three of the header belong together: with the ratio of another frame Flame moves the
+    points when it renders. A camera stands where the height of the frame fills its view: one that
+    stays where it was draws everything larger or smaller, by the ratio of the two heights."""
+    head, node, rest = text.partition("\nNode ")
+    before = re.search(r"(?m)^FrameHeight (\S+)", head)
+    if before is None or not number(before[1]) > 0:
+        raise SetupFormatError("the header of the saved setup has no FrameHeight above 0")
+    frame = {
+        "FrameWidth": str(width),
+        "FrameHeight": str(height),
+        "FrameAspectRatio": _single(width / height),
+    }
+    for key, value in frame.items():
+        head, count = re.subn(rf"(?m)^{key} .*$", f"{key} {value}", head)
+        if count != 1:
+            raise SetupFormatError(f"the header of the saved setup has {count} {key}, not one")
+    return head + _with_cameras(node + rest, height / number(before[1]))
+
+
+def _with_cameras(nodes: str, ratio: float) -> str:
+    """The distance and the two ends of the view of every camera, times `ratio`."""
+    if ratio == 1:
+        return nodes
+    parts = re.split(r"(?m)^(?=Node )", nodes)
+    cameras = [i for i, part in enumerate(parts) if re.match(r"Node Camera\s*\n", part)]
+    if not cameras:
+        raise SetupFormatError("the saved setup has no camera to fit to another frame")
+    for index in cameras:
+        for channel in _CAMERA_CHANNELS:
+            parts[index] = _scaled_constant(parts[index], channel, ratio)
+    return "".join(parts)
+
+
+def _scaled_constant(node: str, channel: str, ratio: float) -> str:
+    start = rf"(?m)^[ \t]*Channel {channel}[ \t]*\n"
+    spans = [(m.end(), node.find("End", m.end())) for m in re.finditer(start, node)]
+    body = node[slice(*spans[0])] if len(spans) == 1 else ""
+    values = re.findall(r"(?m)^[ \t]*Value (\S+)", body)
+    if len(values) != 1 or re.search(r"(?m)^[ \t]*Size ", body):
+        raise SetupFormatError(
+            f"a camera of the saved setup has no single constant {channel}, so the frame cannot be "
+            "changed"
+        )
+    scaled = body.replace(f"Value {values[0]}", f"Value {_single(number(values[0]) * ratio)}")
+    return node[: spans[0][0]] + scaled + node[spans[0][1] :]
+
+
+def frame_differs(wanted: Mask, got: Mask) -> str | None:
+    """Why the frame Flame saved is not the one that was loaded."""
+    asked, held = (
+        (mask.frame_width, mask.frame_height, mask.frame_ratio) for mask in (wanted, got)
+    )
+    if all(a == b or (a and b and close(a, b)) for a, b in zip(asked, held, strict=True)):
+        return None
+    return f"width, height and aspect ratio are {list(held)}, asked for {list(asked)}"
 
 
 def edit(text: str, name: str, outline: Outline, overwrite: bool = False) -> str:

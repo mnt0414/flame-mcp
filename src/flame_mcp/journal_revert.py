@@ -485,10 +485,9 @@ def _values_kind(ctx: ServerContext, index: Index, group: str, force: bool) -> S
 
 
 def _render_kind(ctx: ServerContext, index: Index, group: str, force: bool) -> ServerResult | None:
-    del force  # only a bypass that was not seen to be off again is written
     if not any(v.effective_kind == RENDER_KIND for v in index.groups[group]):
         return None
-    return revert_bypass(ctx, index, group)
+    return revert_bypass(ctx, index, group, force)
 
 
 _HANDLERS: Final[tuple[_Handler, ...]] = (

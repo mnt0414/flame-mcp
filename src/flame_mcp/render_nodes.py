@@ -9,6 +9,8 @@ refused, not switched on.
 Here: what stops such a render (`selection_problems`), the rows that say what became of each
 temporary bypass (`temporaryBypass`: {name, pos, before, after, restored}; `restored` None = not
 known), and `journal.revert` of a render group, which takes off the bypasses not seen to be back.
+`leftOnByFlame` marks a bypass that Flame's own answer said is still on. Without it, a bypass that
+is on now may be someone's, set after the render, so the revert takes it off only with force=true.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from flame_mcp.runtime import ServerContext
 from flame_mcp.types import Refusal, ServerOpError, ServerResult
 
 BYPASS_KEY: Final[str] = "temporaryBypass"
+LEFT_ON: Final[str] = "leftOnByFlame"
 SET_OP: Final[str] = "node.set_attributes"
 NOT_NAMED: Final[str] = "not in nodes"
 
@@ -172,7 +175,7 @@ def bypass_after(before: list[Row], flame: Any, code: Any) -> list[Row]:
     `restored` None when its answer does not say."""
     seen = flame.get(BYPASS_KEY) if isinstance(flame, Mapping) else None
     if isinstance(seen, list):
-        return seen
+        return [{**row, LEFT_ON: True} if row.get("after") is True else row for row in seen]
     if code in NOT_STARTED:
         return []
     return [{**row, "after": None, "restored": None} for row in before]
@@ -247,6 +250,16 @@ def check_bypass(
     return _rows_now(before, nodes)
 
 
+def revert_words(rows: Any) -> str:
+    """What `journal.revert` does with the rows not seen to be back."""
+    if all(row.get(LEFT_ON) for row in not_restored(rows)):
+        return "journal.revert of this group takes it off"
+    return (
+        "Flame's answer does not say it, so someone may have set it after the render: ask the "
+        "user, then journal.revert of this group with force=true takes it off"
+    )
+
+
 def _last_rows(index: Index, view: IntentView) -> list[Row]:
     """What is known last: an earlier revert, else the end of the render, else the intent."""
     records: tuple[Mapping[str, Any] | None, ...] = (
@@ -260,10 +273,31 @@ def _last_rows(index: Index, view: IntentView) -> list[Row]:
     return _intent_rows(view)
 
 
-def revert_bypass(ctx: ServerContext, index: Index, group: str) -> ServerResult | None:
+def _refuse_unknown_setter(
+    ctx: ServerContext, group: str, batch: Any, kept: list[Row], rows: list[Row]
+) -> None:
+    """Refuses when a bypass is on and nothing says that it is the render's. The rows are journaled,
+    so that force=true leaves alone what was off at the refusal."""
+    unknown = [row for row in rows if row["after"] is True and not row.get(LEFT_ON)]
+    if not unknown:
+        return
+    names = [row["name"] for row in unknown]
+    unsaved = ctx.journal.append_group(group, None, temporaryBypass=[*kept, *rows])
+    note = "" if unsaved is None else f". What is off now could not be journaled ({unsaved})"
+    raise ServerOpError(
+        "PRECONDITION_UNMET",
+        f"nothing was written: {names!r} are bypassed, but Flame's answer to the render was lost, "
+        f"so the bypass may be the render's or someone's, set after it{note}",
+        result={"group": group, "bypassNotRestored": with_put_back(batch, unknown)},
+        hint="Ask the user about each node. force=true takes the bypass off all of them; to take "
+        "it off some, use the calls in result.bypassNotRestored.",
+    )
+
+
+def revert_bypass(ctx: ServerContext, index: Index, group: str, force: bool) -> ServerResult | None:
     """`journal.revert` of a render group: takes off the bypasses of the render that were not
-    seen to be off again. None when there is none (the output itself cannot be undone). The
-    caller holds the lock."""
+    seen to be off again; one that may be someone's only with `force`. None when there is none
+    (the output itself cannot be undone). The caller holds the lock."""
     views = [v for v in index.groups[group] if not_restored(_last_rows(index, v))]
     if not views:
         return None
@@ -286,7 +320,10 @@ def revert_bypass(ctx: ServerContext, index: Index, group: str) -> ServerResult 
         )
     known = _last_rows(index, view)
     rows = _rows_now(not_restored(known), env["result"]["nodes"])
-    return _put_back(ctx, group, batch, [r for r in known if r not in not_restored(known)], rows)
+    kept = [row for row in known if row.get("restored") is True]
+    if not force:
+        _refuse_unknown_setter(ctx, group, batch, kept, rows)
+    return _put_back(ctx, group, batch, kept, rows)
 
 
 def _write_back(

@@ -42,7 +42,10 @@ restoring puts the group back), `fingerprintBefore` and, for a restore, `fingerp
 its outcome carries `fingerprintAfter` (and `changed`: what the fingerprint saw). Such an intent
 has no `before` / `after` keys. A checkpoint record also carries `fingerprintSections`, the
 optional fingerprint parts it was taken with (fingerprints of different sections do not
-compare equal).
+compare equal), and as its last key `sectionData`, what the parts held. That one can be most of
+the journal (a large group saved before each of thousands of writes), so `read_all` does not
+parse it: the record holds a `SectionDataRef`, which `section_data_of` reads when a restore
+needs it.
 
 A "render intent" (`render.batch`) is an intent with `kind: "render"` that lists the
 Write File nodes' planned files (`nodes[].spec`) and the files that were already there
@@ -122,7 +125,8 @@ uid, only while its name, duration and fingerprint are still the recorded ones.
 
 `purge` {type, id, ts, olderThanDays, groups, library, purged: [checkpoint ids], gone: [checkpoint
 ids], skipped, reelsDeleted} is written by `journal.purge_checkpoints` after it deleted stashed
-copies (`purged`) or found them already gone (`gone`); `Index.purged` maps those checkpoint ids to
+copies (`purged`) or found them already gone (`gone`), or, with `kind` 'batch', saved Batch
+setups; `Index.purged` maps those checkpoint ids to
 the record. `groups` is the journal group ids the caller chose, or null; when it is given the
 candidates were not selected by age and `olderThanDays` is null. A purged checkpoint cannot be
 restored. `cleanup_old` keeps a journal file that holds a timeline checkpoint no `purge` record
@@ -145,11 +149,12 @@ project contains. Everything here that decides something from it (`journal.check
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -169,11 +174,16 @@ from flame_mcp.journal_records import (
 )
 from flame_mcp.private_fs import default_root, make_private_dirs
 
+_logger = logging.getLogger(__name__)
+
 JOURNAL_DIR_ENV: Final[str] = "FLAME_MCP_JOURNAL_DIR"
 JOURNAL_MAX_AGE_S: Final[float] = 30 * 24 * 60 * 60
 JOURNAL_FILE_MODE: Final[int] = 0o600
 _FILE_PREFIX: Final[str] = "journal_"
 _FILE_SUFFIX: Final[str] = ".jsonl"
+_SECTION_DATA_KEY: Final[str] = "sectionData"
+_CHECKPOINT_START: Final[bytes] = b'{"type":"checkpoint",'
+_SECTION_DATA_START: Final[bytes] = b',"sectionData":'
 _NUMBER_TOLERANCE: Final[float] = 1e-6  # same tolerance as the in-Flame `_attr_equal`
 
 Record = dict[str, Any]
@@ -310,6 +320,44 @@ def attribute_values_equal(key: str, a: Any, b: Any) -> bool:
 
 
 @dataclass(frozen=True)
+class SectionDataRef:
+    """Where the `sectionData` of a checkpoint record is in its journal file."""
+
+    path: Path
+    start: int
+    length: int
+
+    def load(self) -> Any:
+        """The value, or None when the file is gone or the bytes are not JSON (a torn line)."""
+        try:
+            with open(self.path, "rb") as fh:
+                fh.seek(self.start)
+                raw = fh.read(self.length)
+            return json.loads(raw.decode("utf-8", errors="replace"))
+        except (OSError, json.JSONDecodeError) as exc:
+            _logger.warning(
+                "journal: the sectionData at byte %d of %s could not be read: %s",
+                self.start,
+                self.path,
+                exc,
+            )
+            return None
+
+
+def section_data_of(checkpoint: Mapping[str, Any]) -> Any:
+    """The `sectionData` of a checkpoint record, read from the journal file if it was left there."""
+    value = checkpoint.get(_SECTION_DATA_KEY)
+    return value.load() if isinstance(value, SectionDataRef) else value
+
+
+def whole_record(record: Record) -> Record:
+    """`record` as it is in the journal file, for a caller that passes all of it on."""
+    if isinstance(record.get(_SECTION_DATA_KEY), SectionDataRef):
+        return {**record, _SECTION_DATA_KEY: section_data_of(record)}
+    return record
+
+
+@dataclass(frozen=True)
 class ReadResult:
     records: list[Record]
     skipped_lines: int
@@ -393,22 +441,21 @@ class Journal:
         records: list[Record] = []
         skipped = 0
         for path in self.files():
+            in_file: list[Record] = []
+            skipped_in_file = 0
             try:
-                raw = path.read_bytes()
+                for start, line in _lines(path):
+                    if not line.strip():
+                        continue
+                    data = _parse_line(path, start, line)
+                    if data is not None and isinstance(data.get("type"), str):
+                        in_file.append(data)
+                    else:
+                        skipped_in_file += 1
             except OSError:
                 continue
-            for line in raw.decode("utf-8", errors="replace").split("\n"):
-                if not line.strip():
-                    continue
-                try:
-                    data = json.loads(line)
-                except json.JSONDecodeError:
-                    skipped += 1
-                    continue
-                if isinstance(data, dict) and isinstance(data.get("type"), str):
-                    records.append(data)
-                else:
-                    skipped += 1
+            records += in_file
+            skipped += skipped_in_file
         return ReadResult(records=records, skipped_lines=skipped)
 
     def cleanup_old(self, *, now: float | None = None, max_age_s: float = JOURNAL_MAX_AGE_S) -> int:
@@ -443,32 +490,56 @@ class Journal:
         holders: dict[Path, list[str]] = {}
         for path in self.files():
             try:
-                lines = path.read_bytes().decode("utf-8", errors="replace").split("\n")
+                for start, line in _lines(path):
+                    if b'"purge"' not in line and b'"checkpoint"' not in line:
+                        continue
+                    record = _parse_line(path, start, line)
+                    if record is None:
+                        continue
+                    if record.get("type") == "purge":
+                        purged.update(_purge_ids(record))
+                    elif (
+                        path in candidates
+                        and record.get("type") == "checkpoint"
+                        and record.get("kind") == "timeline"
+                    ):
+                        holders.setdefault(path, []).append(str(record.get("id")))
             except OSError:
                 continue
-            for line in lines:
-                if '"purge"' not in line and '"checkpoint"' not in line:
-                    continue
-                record = _parse(line)
-                if record is None:
-                    continue
-                if record.get("type") == "purge":
-                    purged.update(_purge_ids(record))
-                elif (
-                    path in candidates
-                    and record.get("type") == "checkpoint"
-                    and record.get("kind") == "timeline"
-                ):
-                    holders.setdefault(path, []).append(str(record.get("id")))
         return {path for path, ids in holders.items() if any(i not in purged for i in ids)}
 
 
-def _parse(line: str) -> Record | None:
+def _lines(path: Path) -> Iterator[tuple[int, bytes]]:
+    """The lines of a journal file, each with its offset."""
+    start = 0
+    with open(path, "rb") as fh:
+        for line in fh:
+            yield start, line
+            start += len(line)
+
+
+def _parse(line: bytes) -> Record | None:
     try:
-        data = json.loads(line)
+        data = json.loads(line.decode("utf-8", errors="replace"))
     except json.JSONDecodeError:
         return None
     return data if isinstance(data, dict) else None
+
+
+def _parse_line(path: Path, start: int, line: bytes) -> Record | None:
+    """The record of a line; the `sectionData` of a checkpoint stays in the file.
+
+    The bytes looked for cannot be inside a JSON string (its quotes would be escaped), and as a
+    key of an inner object they leave a head that does not parse: such a line is read whole. So
+    is a last line without its newline, which may be torn or still being written."""
+    if line.startswith(_CHECKPOINT_START) and line.endswith(b"}\n"):
+        text = line[:-1]
+        cut = text.find(_SECTION_DATA_START)
+        if cut >= 0 and (record := _parse(text[:cut] + b"}")) is not None:
+            value = cut + len(_SECTION_DATA_START)
+            record[_SECTION_DATA_KEY] = SectionDataRef(path, start + value, len(text) - value - 1)
+            return record
+    return _parse(line)
 
 
 def _purge_ids(record: Record) -> list[str]:

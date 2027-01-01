@@ -166,6 +166,8 @@ class CheckpointedRun:
     after_error: Any = None
     extra: dict[str, Any] = field(default_factory=dict)
     kind: CheckpointKind = BATCH_KIND
+    type_change: dict[str, str] | None = None
+    """{before, after} when the sequence / clip is of another type after the run."""
 
     @property
     def pre_id(self) -> str:
@@ -196,6 +198,34 @@ class CheckpointedRun:
             "fingerprint": self.pre.get("fingerprint"),
             "nodeCount": self.pre.get("nodeCount"),
         }
+
+
+def _type_change(pre: Mapping[str, Any], after_env: Mapping[str, Any]) -> dict[str, str] | None:
+    """{before, after} of the target's type, None when it is the same or either cannot be read."""
+    source = pre.get("source")
+    result = after_env.get("result") if after_env.get("ok") is True else None
+    ident = result.get("target") if isinstance(result, dict) else None
+    before = source.get("type") if isinstance(source, dict) else None
+    after = ident.get("type") if isinstance(ident, dict) else None
+    if not isinstance(before, str) or not isinstance(after, str) or before == after:
+        return None
+    return {"before": before, "after": after}
+
+
+def type_change_note(change: Mapping[str, str]) -> str:
+    before, after = change["before"], change["after"]
+    note = (
+        f"the target was a {before} before this call and is a {after} now. "
+        "journal.revert(group) restores the checkpoint taken before the call"
+    )
+    if (before, after) == ("PyClip", "PySequence"):
+        note += "; segment.replace does not take a PySequence as its source"
+    return note + "."
+
+
+def type_change_info(change: Mapping[str, str]) -> dict[str, str]:
+    """What a plan and a loop show of `CheckpointedRun.type_change`."""
+    return {**change, "note": type_change_note(change)}
 
 
 def refuse_if_denied(ctx: ServerContext, names: tuple[str | RegisteredOperation, ...]) -> None:
@@ -289,6 +319,8 @@ def _settle_run(
         if facts.fingerprint_after is not None
         else None
     )
+    if kind is TIMELINE_KIND:
+        facts.type_change = _type_change(facts.pre, after_env)
     judgement = judge(env, facts.fingerprint_after)
     facts.ok = judgement.ok
     outcome: OutcomeRecord = {
@@ -493,6 +525,9 @@ def run_envelope(
         env["journal"] = ref
         return env
     ref["changed"] = facts.changed
+    if facts.type_change is not None:
+        ref["targetTypeChanged"] = facts.type_change
+        env["degraded"] = [*env.get("degraded", []), type_change_note(facts.type_change)]
     if facts.journal_error is not None:
         env["degraded"] = [
             *env.get("degraded", []),

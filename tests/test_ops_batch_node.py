@@ -358,7 +358,7 @@ def test_batch_list_over_budget_on_the_last_group_of_a_page_is_not_a_stop(
     )
     assert reads == ["G0", "G1"]
     assert value["truncated"] is True  # more groups follow this page, but nothing was skipped
-    assert "stoppedEarly" not in value and "nextOffset" not in value
+    assert "stoppedEarly" not in value and value["nextOffset"] == 2
 
 
 def test_batch_list_pages_with_offset_and_limit() -> None:

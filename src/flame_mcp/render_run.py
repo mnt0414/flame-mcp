@@ -94,7 +94,8 @@ _NOT_FOUND_CODE: Final[str] = "SELECTOR_EMPTY"
 LOST_BYPASS_HINT: Final[str] = (
     "This render bypassed the output nodes that are not in nodes, and Flame takes the bypass off "
     "when the render ends. journal.check says whether each is off again (temporaryBypass); "
-    "journal.revert of this group takes off what is left."
+    "journal.revert of this group takes off what is left (with force=true when Flame's answer "
+    "is lost for good: the bypass may then be someone's, so ask the user first)."
 )
 
 

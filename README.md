@@ -218,7 +218,7 @@ flame-mcp creates its files on disk so that only the user who started Flame can 
 | What | Where | How long |
 | --- | --- | --- |
 | Records of the changes that the assistant made | `~/Library/Application Support/flame-mcp/journal/` | 30 days |
-| Batch setup files saved for undo | `journal/checkpoints/` | Not deleted automatically |
+| Batch setup files saved for undo | `journal/checkpoints/` | Until they are deleted with `journal.purge_checkpoints` (`kind="batch"`) |
 | The setup of each Batch group that the assistant deleted | `journal/setups/batch_delete/` | Not deleted automatically |
 | Frames and PNG files that `render.still` made | `~/Library/Application Support/flame-mcp/stills/` | Not deleted automatically (with `keep_proxy=false`, the PNG is deleted once it is returned) |
 | Copies saved for undo, made before the assistant deletes or edits a clip or sequence | The `flame_mcp_checkpoints` library in each project | Until they are deleted with `journal.purge_checkpoints` |

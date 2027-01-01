@@ -496,6 +496,7 @@ def test_the_op_is_declared_destructive_and_not_undoable() -> None:
     op = registry.get(PURGE)
     assert op is not None and op.effect == "destructive" and op.undo == "unsupported"
     assert op.thread == "server" and {p.name: p.default for p in op.params} == {
+        "kind": "timeline",
         "older_than_days": NO_DEFAULT,
         "groups": NO_DEFAULT,
         "dry_run": True,

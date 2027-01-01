@@ -16,17 +16,19 @@ from flame_mcp.ops._node_common import (
     rebind_params,
 )
 from flame_mcp.ops._saved_write import (
+    FILE_ARG,
     PHASE_SAVE,
     REQUIRES,
     Args,
     Edited,
     Judgement,
+    Refused,
     SavedWrite,
     to_python,
 )
 from flame_mcp.ops.node_writes import NODE_REQUIRES
 from flame_mcp.registry import Registry
-from flame_mcp.setup_shapes import read_mask
+from flame_mcp.setup_shapes import Mask, has_points, read_mask
 from flame_mcp.types import (
     CheckpointSpec,
     OperationParam,
@@ -37,6 +39,12 @@ from flame_mcp.types import (
 
 SHAPE_WRITE_OP: Final[str] = "action.write_shape"
 
+_SIZE_KEYS: Final[tuple[str, str]] = ("width", "height")
+_MAX_SIDE: Final[int] = 100_000
+"""Pixels: far above any picture, and the aspect ratio still has digits."""
+_TRACER_FILE: Final[str] = "mask"
+"""The setup file of a GMask Tracer; an Action's is `.action`."""
+
 _DESCRIPTION = (
     "Set the points of a GMask inside an Action or GMask Tracer node: one shape that does not "
     "change (points), or one for each key (shapes = [{frame, points}], straight interpolation in "
@@ -46,10 +54,16 @@ _DESCRIPTION = (
     "point "
     "is {x, y, in, out}, the form action.read_shape returns. x and y are pixels from the centre "
     "of the frame, y up: the pixel (px, py) counted from the top left is x = px - width/2, y = "
-    "height/2 - py (result.frameSize of action.read_shape). in and out are the tangents [angle, "
-    "length]: degrees, 0 to the right and counter-clockwise, and the length of the Bezier handle "
-    "in pixels; leave them out for a corner. The points are those before the parent Axis moves "
-    "them, and the outline is closed from the last point to the first. gradient makes the edge "
+    "height/2 - py, with the width and height of the picture given as frame_size. in and out "
+    "are the tangents [angle, length]: degrees, 0 to the right and counter-clockwise, "
+    "and the length of the Bezier handle in pixels; leave them out for a corner. The points "
+    "are those before the parent Axis moves "
+    "them, and the outline is closed from the last point to the first. The frame is the node's "
+    "own at the time of the call (result.frameSize, also of action.read_shape). frame_size says "
+    "which picture the points were measured on. A GMask Tracer needs it, and while none of its "
+    "masks has points it gets that frame in the same write. In every other case a frame_size "
+    "that is not the node's frame, or a Tracer without it, is refused and nothing is written "
+    "(PRECONDITION_UNMET, result.frameSize). gradient makes the edge "
     "soft, on every frame: [{at, width}], as action.read_shape returns it. at is the number of a "
     "point, from 0, with a fraction for a place on the way to the next one (1.5: half way from "
     "point 1 to point 2); width is how many pixels the edge falls off, outwards, or inwards when "
@@ -70,7 +84,8 @@ _DESCRIPTION = (
     "the setup is saved, edited in the server, loaded, and saved again to read it back. If the "
     "node changed in Flame in between, nothing is written: CONFLICT (read again, then call "
     "again; there is nothing to revert). The group need not be current. result: node, stable, "
-    "inner, file, before and after {pointCount, shapeFrames, gradientPoints}, mismatched, "
+    "inner, file, frameSize, before and after {pointCount, shapeFrames, gradientPoints}, "
+    "mismatched, "
     "normalized, otherDifferences, otherFilesChanged, connectionsLost, connectionsGained. "
     "FLAME_API_ERROR with result.mismatched {what: why}: the setup was loaded but does not read "
     "back as asked. otherDifferences and otherFilesChanged (what else the load changed) come "
@@ -87,8 +102,58 @@ def _outline(args: Args) -> tuple[setup_shape_write.Outline | None, list[str]]:
     )
 
 
+def _size_problems(size: object) -> list[str]:
+    if size is None:
+        return []
+    if (
+        isinstance(size, Mapping)
+        and set(size) == set(_SIZE_KEYS)
+        and all(type(size[key]) is int and 0 < size[key] <= _MAX_SIDE for key in _SIZE_KEYS)
+    ):
+        return []
+    return [
+        "frame_size must be {width, height}, both whole numbers of pixels above 0 and at most "
+        f"{_MAX_SIDE}"
+    ]
+
+
+def _with_frame(text: str, mask: Mask, args: Args) -> str:
+    """The points are pixels of the node's frame: a Tracer whose masks are all empty gets the frame
+    of the picture they were measured on, anything else that does not fit is refused."""
+    asked = args.get("frame_size")
+    if asked is None and args[FILE_ARG] != _TRACER_FILE:
+        return text
+    width, height = mask.frame_width, mask.frame_height
+    found = {"width": width, "height": height}
+    if width is None or height is None:
+        raise Refused(
+            "the frame size of the node cannot be read from its setup, so frame_size cannot be "
+            "checked",
+            frameSize=found,
+        )
+    if asked is None:
+        raise Refused(
+            "give frame_size, the width and height of the picture these points were measured on: "
+            f"the frame of this GMask Tracer is {width} x {height} now (result.frameSize) and "
+            "the points are stored as pixels of that frame",
+            frameSize=found,
+        )
+    if (asked["width"], asked["height"]) == (width, height):
+        return text
+    if args[FILE_ARG] == _TRACER_FILE and not has_points(text):
+        return setup_shape_write.with_frame(text, asked["width"], asked["height"])
+    raise Refused(
+        f"frame_size is {asked['width']} x {asked['height']} but the frame of the node is "
+        f"{width} x {height} (result.frameSize): the points would not land where they were "
+        "measured. The frame is only changed for a GMask Tracer without points in any mask. "
+        "Convert the points to pixels of the node's frame and give that size as frame_size",
+        frameSize=found,
+    )
+
+
 def _precheck(args: Mapping[str, Any], policy: Any) -> Refusal | None:
     _found, problems = _outline(args)
+    problems = [*problems, *_size_problems(args.get("frame_size"))]
     if not problems:
         return None
     return Refusal(
@@ -102,19 +167,27 @@ def _edit(text: str, args: Args) -> Edited:
     outline, _problems = _outline(args)
     assert outline is not None  # _precheck
     name = str(args["target"]["name"])
-    edited = setup_shape_write.edit(text, name, outline, bool(args.get("overwrite", False)))
-    return Edited(edited, setup_shape_write.summary(read_mask(text, name)))
+    mask = read_mask(text, name)
+    framed = _with_frame(text, mask, args)
+    edited = setup_shape_write.edit(framed, name, outline, bool(args.get("overwrite", False)))
+    return Edited(edited, setup_shape_write.summary(mask))
 
 
 def _judge(edited: Edited, after: str, args: Args) -> Judgement:
     name = str(args["target"]["name"])
     verdict = setup_shape_write.judge(edited.text, after, name)
+    mask = read_mask(after, name)
+    mismatched = dict(verdict.mismatched)
+    why = setup_shape_write.frame_differs(read_mask(edited.text, name), mask)
+    if why is not None:
+        mismatched["frame"] = why
     result = {
+        "frameSize": {"width": mask.frame_width, "height": mask.frame_height},
         "before": edited.state,
-        "after": setup_shape_write.summary(read_mask(after, name)),
+        "after": setup_shape_write.summary(mask),
         "normalized": verdict.normalized,
     }
-    return Judgement(result, verdict.mismatched, verdict.others)
+    return Judgement(result, mismatched, verdict.others)
 
 
 _WRITE: Final[SavedWrite] = SavedWrite(
@@ -152,6 +225,14 @@ def _params() -> tuple[OperationParam, ...]:
             type="array",
             item_type="object",
             description="The soft edge: [{at, width}]. Default: the one the mask has.",
+        ),
+        OperationParam(
+            name="frame_size",
+            type="object",
+            description=(
+                "{width, height}: the size in pixels of the picture the points were measured on. "
+                "Required for a GMask Tracer; checked for an Action when given."
+            ),
         ),
         OperationParam(
             name="overwrite",

@@ -240,7 +240,8 @@ def register(registry: Registry) -> None:
         group_var="target__batch",
         note=(
             "Node names: writing `name` is refused up front when another node of the same "
-            "group already has that name. Flame itself checks a name against the current "
+            "group already has that name, or when it holds a control character (a newline, a "
+            "tab). Flame itself checks a name against the current "
             "Batch group, not the node's own group, so renaming a node of a "
             "non-current group -- and reverting such a rename -- fails "
             "('name is already being used') when the current group holds a node with that name. "
@@ -255,7 +256,11 @@ def register(registry: Registry) -> None:
             "holds what was read back, result.failed the fields that did not take, and "
             "journal.revert still puts the changed fields back. A Colour Source takes bit_depth "
             "8 / 16 / 32 only (10 and 12 become 16); a Clip node does not take a bit_depth, it "
-            "follows the clip."
+            "follows the clip. In a group that is not current, `bit_depth` of a Render node is "
+            "written by saving, editing and loading the node's setup: setting the attribute "
+            "there ends Flame. A Render whose bit_depth was never changed reads '8-bit' and "
+            "takes the depth of its input (resolution.bit_depth); after a write, putting back "
+            "'8-bit' gives 8 bits, so journal.revert does not bring that back."
         ),
         requires=attribute_requires("PyNode.attributes", "PyBatch.nodes", "PyBatch.uid"),
     )

@@ -15,8 +15,10 @@ from flame_mcp.journal import (
     JOURNAL_MAX_AGE_S,
     Index,
     Journal,
+    SectionDataRef,
     attribute_values_equal,
     default_journal_dir,
+    section_data_of,
     values_equal,
 )
 
@@ -447,3 +449,88 @@ def test_reverting_a_partial_revert_makes_the_intent_stand_again() -> None:
         outcome("x", "g3"),
     ]
     assert Index(records).group_state("g1") == "landed"
+
+
+SECTION_DATA = {"reels": [{"name": 'a "quoted" ,"sectionData": name'}], "iterations": []}
+
+
+def checkpoint(**over: Any) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "type": "checkpoint",
+        "id": "c1",
+        "group": "g1",
+        "label": "caf\u00e9",
+        "reels": [{"name": "r1"}],
+        "sectionData": SECTION_DATA,
+    }
+    record.update(over)
+    return record
+
+
+def test_the_section_data_of_a_checkpoint_is_read_only_when_asked_for(tmp_path: Path) -> None:
+    writer = Journal(tmp_path / "j")
+    for record in (intent("i1", "g1"), checkpoint(), checkpoint(id="c2", sectionData=None)):
+        writer.append(record)
+
+    result = Journal(tmp_path / "j").read_all()
+
+    assert result.skipped_lines == 0
+    first, second = result.records[1:]
+    assert isinstance(first["sectionData"], SectionDataRef)
+    assert {**first, "sectionData": section_data_of(first)} == checkpoint()
+    assert section_data_of(second) is None
+    assert Index(result.records).checkpoints["c1"]["label"] == "caf\u00e9"
+
+
+def test_section_data_is_found_when_the_text_of_an_earlier_value_looks_like_it(
+    tmp_path: Path,
+) -> None:
+    record = checkpoint(label=',"sectionData":{"no":1}')
+    Journal(tmp_path / "j").append(record)
+
+    (read,) = Journal(tmp_path / "j").read_all().records
+
+    assert read["label"] == record["label"]
+    assert section_data_of(read) == SECTION_DATA
+
+
+def test_an_inner_section_data_key_makes_the_line_be_read_whole(tmp_path: Path) -> None:
+    record = checkpoint(batch={"uid": "u", "sectionData": 1, "name": "b"}, sectionData=None)
+    del record["sectionData"]
+    Journal(tmp_path / "j").append(record)
+
+    assert Journal(tmp_path / "j").read_all().records == [record]
+
+
+def test_section_data_whose_file_is_gone_reads_as_none(tmp_path: Path) -> None:
+    journal = Journal(tmp_path / "j")
+    journal.append(checkpoint())
+    (read,) = journal.read_all().records
+    journal.files()[0].unlink()
+
+    assert section_data_of(read) is None
+
+
+@pytest.mark.parametrize("cut", [8, 2])
+def test_a_checkpoint_line_torn_inside_its_section_data_is_dropped(
+    tmp_path: Path, cut: int
+) -> None:
+    journal = Journal(tmp_path / "j")
+    journal.append(checkpoint())
+    path = journal.files()[0]
+    torn = path.read_bytes()[:-cut]
+    assert torn.endswith(b"}") is (cut == 2)
+    path.write_bytes(torn)
+
+    result = Journal(tmp_path / "j").read_all()
+
+    assert (result.records, result.skipped_lines) == ([], 1)
+
+
+def test_a_whole_last_line_without_its_newline_is_read(tmp_path: Path) -> None:
+    journal = Journal(tmp_path / "j")
+    journal.append(checkpoint())
+    path = journal.files()[0]
+    path.write_bytes(path.read_bytes()[:-1])
+
+    assert Journal(tmp_path / "j").read_all().records == [checkpoint()]

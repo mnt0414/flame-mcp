@@ -51,13 +51,14 @@ from flame_mcp.compact import ResponseMode
 from flame_mcp.execution import V_HELPER
 from flame_mcp.journal import Journal
 from flame_mcp.loop_limits import DEFAULT_LOOP_LIMITS, LoopLimits
+from flame_mcp.plan_step import MAX_PLAN_STEPS
 from flame_mcp.policy import Policy, deny_category, deny_operation, deny_tool
 from flame_mcp.registry import Registry
 from flame_mcp.runtime import Runtime, TestHooks
 from flame_mcp.transport import elapsed_ms
 from flame_mcp_bridge.impl import BRIDGE_ABI
 
-SERVER_VERSION: Final[str] = "0.6.0"
+SERVER_VERSION: Final[str] = "0.7.0"
 TESTED_FLAME_VERSIONS: Final[tuple[str, ...]] = ("2025.2.4", "2026.2.3")
 
 TOOL_VERSION_INFO: Final[str] = "flame_version_info"
@@ -88,6 +89,9 @@ INSTRUCTIONS: Final[str] = "\n".join(
         "desktop.delete, desktop.reformat (in place), journal.revert force=true, "
         "journal.restore_checkpoint, batch.load_setup, batch.delete, eval.run), ask the user to "
         "confirm.",
+        "Several writes to one Batch group or one sequence: send them as the steps of one "
+        f"plan.run (up to {MAX_PLAN_STEPS}). A checkpointed write on its own saves the group or "
+        "copies the sequence first; a plan does it once.",
         "To run the same steps for each item of a list, use plan.for_each, not one call per item.",
         "For a write loop, show the user the dry_run list and wait for the answer before you "
         "approve.",
