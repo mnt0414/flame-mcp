@@ -370,6 +370,9 @@ def test_inflight_limit_and_offset_page_the_list(rig: Rig, tmp_path: Path) -> No
     page = rig.do("journal.inflight", {"limit": 2, "offset": 1})["result"]
     assert [r["id"] for r in page["items"]] == ["r3", "r2"]
     assert page["total"] == 5 and page["shown"] == 2 and page["truncated"] is True
+    assert page["nextOffset"] == 3
+    last = rig.do("journal.inflight", {"limit": 2, "offset": 3})["result"]
+    assert last["truncated"] is False and "nextOffset" not in last
 
 
 def test_inflight_counts_a_file_it_cannot_read_but_does_not_list_it(

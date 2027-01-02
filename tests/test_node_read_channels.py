@@ -154,6 +154,9 @@ def test_the_page_and_the_names_that_match_nothing(mask: Rig) -> None:
     got = result(mask.do(CHANNELS, args))
     assert [c["name"] for c in got["channels"]] == ["scaling/x"]
     assert (got["total"], got["offset"], got["truncated"]) == (2, 1, False)
+    assert "nextOffset" not in got
+    cut = result(mask.do("node.read_channels", {**args, "offset": 0}))
+    assert (cut["truncated"], cut["nextOffset"]) == (True, 1)
     assert got["unmatchedNames"] == ["gain"]
 
 

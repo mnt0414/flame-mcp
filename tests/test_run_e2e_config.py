@@ -505,6 +505,42 @@ OLD_CONFIGS: list[OldConfig] = [
         "(setup, stages n, s, r, f, c, t, l, z; each stage starts a flame_mcp subprocess)",
     ),
     OldConfig(
+        "p126_create_mask",
+        "scripts/p126_create_mask_e2e.py",
+        "p3",
+        "p126_create_mask_e2e_*.json",
+        "yes",
+        "no",
+        "no",
+        None,
+        EXIT_WAIT_S,
+        "(setup, stages m, r, z; each stage starts a flame_mcp subprocess)",
+    ),
+    OldConfig(
+        "p126_append",
+        "scripts/p126_append_e2e.py",
+        "p3",
+        "p126_append_e2e_*.json",
+        "yes",
+        "no",
+        "no",
+        None,
+        EXIT_WAIT_S,
+        "(setup, stages a, r, z; each stage starts a flame_mcp subprocess)",
+    ),
+    OldConfig(
+        "p126_small",
+        "scripts/p126_small_e2e.py",
+        "p3",
+        "p126_small_e2e_*.json",
+        "yes",
+        "no",
+        "no",
+        None,
+        EXIT_WAIT_S,
+        "(setup, stages o, h, l, z; each stage starts a flame_mcp subprocess)",
+    ),
+    OldConfig(
         "w3_timewarp",
         "scripts/w3_timewarp_e2e.py",
         "p3",
@@ -638,7 +674,7 @@ def test_list_names_the_configured_e2es_and_the_dedicated_ones(tmp_path: Path) -
     assert proc.returncode == 0, proc.stderr
     names = proc.stdout.split()
     assert sorted(names) == sorted(ALL_NAMES)
-    assert len(names) == 42
+    assert len(names) == 45
 
 
 @pytest.mark.parametrize("name", DEDICATED)

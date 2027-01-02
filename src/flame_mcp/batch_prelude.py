@@ -79,6 +79,44 @@ def _reel_rows(batch, attr, limit=100):
     return rows
 
 
+def _listed_clip(clip):
+    return {
+        'name': _try(lambda: _v(clip.name)),
+        'frames': _try(lambda: _ja(_v(clip.duration).frame)),
+        'width': _try(lambda: _ja(clip.width)),
+        'height': _try(lambda: _ja(clip.height)),
+        'bitDepth': _try(lambda: _ja(clip.bit_depth)),
+        'filePath': _try(lambda: _ja(clip.versions[0].tracks[0].segments[0].file_path)) or None,
+    }
+
+
+def _listed_reels(batch, limit):
+    # reels only: reading nodes, duration or start_frame would make Flame load the group
+    out = {}
+    left = limit
+    truncated = False
+    for key, attr in (('reels', 'reels'), ('shelfReels', 'shelf_reels')):
+        reels = _try(lambda attr=attr: list(getattr(batch, attr)))
+        rows = None if reels is None else []
+        for r in reels or []:
+            clips = _try(lambda r=r: list(r.clips))
+            shown = None
+            if clips is not None:
+                shown = [_listed_clip(c) for c in clips[:left]]
+                left -= len(shown)
+                truncated = truncated or len(shown) < len(clips)
+            rows.append(
+                {
+                    'name': _try(lambda r=r: _v(r.name)),
+                    'clipCount': None if clips is None else len(clips),
+                    'clips': shown,
+                }
+            )
+        out[key] = rows
+    out['clipsTruncated'] = truncated
+    return out
+
+
 def _iteration_rows(batch):
     rows = []
     for it in list(batch.batch_iterations):

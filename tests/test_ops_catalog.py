@@ -28,7 +28,7 @@ from flame_mcp.registry import Registry, sample_selector_for
 from flame_mcp.server import create_server
 from flame_mcp.types import NO_DEFAULT, SelectorKind
 
-REGISTERED_OP_COUNT = 122
+REGISTERED_OP_COUNT = 124
 """The number of registered ops: the one place that counts them. Other tests import it."""
 PROJECTED_BUDGET_SHARE = 0.8
 LISTING_KEYS = {"name", "category", "effect", "undo", "summary", "params", "accepts"}
@@ -89,6 +89,7 @@ EXPECTED_OP_NAMES = {
     "journal.inflight",
     "plan.run",
     "plan.for_each",
+    "batch.append_setup",
     "batch.checkpoint",
     "batch.fingerprint",
     "batch.compare_setup",
@@ -121,6 +122,7 @@ EXPECTED_OP_NAMES = {
     "node.read_channels",
     "action.read_shape",
     "action.list_nodes",
+    "action.create_mask",
     "action.create_node",
     "action.connect",
     "action.disconnect",
@@ -199,6 +201,7 @@ WRITE_OP_NAMES = {
     "action.write_shape",
     "action.set_hidden",
     "action.set_inverted",
+    "action.create_mask",
     "action.create_node",
     "action.connect",
     "action.disconnect",
@@ -214,6 +217,7 @@ WRITE_OP_NAMES = {
     "batch.save_setup",
     "journal.revert",
     "batch.checkpoint",
+    "batch.append_setup",
     "batch.load_setup",
     "journal.restore_checkpoint",
     "desktop.rename",

@@ -60,7 +60,8 @@ _CHANNELS_DESCRIPTION = (
     "and keys='values' or 'full'. "
     "result: node, stable, innerNodes [{file, name, type, trackingMode, hidden, "
     "channels, animated}], "
-    "total, offset, shown, truncated, channels, unmatchedNames, unparsed, files, notText. "
+    "total, offset, shown, truncated, nextOffset (only when truncated), channels, "
+    "unmatchedNames, unparsed, files, notText. "
     "A row of channels is {file, inner, section, name, value, extrapolation, expression, keyCount, "
     "firstFrame, lastFrame, keys}: file is the extension of the setup file, inner the inner node, "
     "section the element around the channel in an XML setup (one name can occur in several "
@@ -342,6 +343,8 @@ def _channels_answer(saved: _Saved, args: Mapping[str, Any]) -> dict[str, Any]:
     }
     if args.get("settings", False):
         answer.update(settings=settings[:MAX_SETTINGS], settingsTotal=len(settings))
+    if answer["truncated"]:
+        answer["nextOffset"] = offset + len(rows)
     return {**answer, "keysOmitted": omitted} if omitted else answer
 
 

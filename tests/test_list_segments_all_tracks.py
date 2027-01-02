@@ -328,3 +328,52 @@ def test_an_unknown_field_with_all_tracks_is_invalid_args_before_anything_runs(
 def test_the_track_refusal_says_zero_or_left_out(registry: Registry) -> None:
     refusal = _precheck(registry, all_tracks=True, track=1)
     assert refusal is not None and "must be 0 or left out" in refusal.message
+
+
+def _runtime_over(
+    registry: Registry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: list[tuple[int, int]]
+) -> Runtime:
+    """A runtime whose read answers tracks of (segments, items read)."""
+    tracks = [
+        {
+            "track": t,
+            "total": total,
+            "items": [{"name": f"s{i}"} for i in range(read)],
+            **({"truncated": True} if read < total else {}),
+        }
+        for t, (total, read) in enumerate(rows)
+    ]
+    result = {"version": 0, "trackCount": len(tracks), "tracks": tracks}
+    monkeypatch.setattr(
+        execution, "run_op", lambda *a, **k: build_envelope(ok=True, result=dict(result))
+    )
+    return Runtime(registry, Policy.from_env({}), Journal(tmp_path / "journal"))
+
+
+def test_tracks_cut_by_the_default_limit_get_one_degraded_line(
+    registry: Registry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = [(51, 50), (3, 3), (90, 50), (20, 4)]
+    rt = _runtime_over(registry, tmp_path, monkeypatch, rows)
+    env = rt.call(LIST, {"target": TARGET, "all_tracks": True})
+    assert env["degraded"] == [
+        "2 of 4 tracks were cut at the default limit of 50 segments per track: pass limit "
+        "(up to 500), or read a cut track by itself with track and offset."
+    ]
+    assert "nextOffset" not in env["result"]
+
+
+@pytest.mark.parametrize(
+    ("rows", "args"),
+    [([(50, 50)], {}), ([(20, 4)], {}), ([(51, 50)], {"limit": 50})],
+)
+def test_no_degraded_line_unless_the_default_limit_cut_a_track(
+    registry: Registry,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[tuple[int, int]],
+    args: dict[str, Any],
+) -> None:
+    rt = _runtime_over(registry, tmp_path, monkeypatch, rows)
+    env = rt.call(LIST, {"target": TARGET, "all_tracks": True, **args})
+    assert env["degraded"] == []

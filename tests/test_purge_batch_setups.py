@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import shutil
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -325,3 +325,117 @@ def test_groups_choose_timeline_checkpoints_only(rig: Rig) -> None:
 
 def test_no_folder_is_an_empty_list(rig: Rig) -> None:
     assert purge(rig)["result"]["count"] == 0
+
+
+def named(rig: Rig, number: int, batch: str, *, days: float) -> str:
+    """A saved setup of `days` ago that the journal records for the Batch group `batch`."""
+    checkpoint_id = saved(rig, number, days=days)
+    stamp = datetime.fromtimestamp(time.time() - days * DAY, UTC).isoformat()
+    rig.runtime.journal.append(
+        {
+            "type": "checkpoint",
+            "id": checkpoint_id,
+            "ts": stamp,
+            "kind": "batch",
+            "batch": {"name": batch},
+        }
+    )
+    return checkpoint_id
+
+
+def test_a_prefix_keeps_only_the_setups_of_the_groups_that_start_with_it(rig: Rig) -> None:
+    mine = named(rig, 1, "test_a", days=40)
+    other = named(rig, 2, "shot_test_", days=40)
+    unnamed = saved(rig, 3, days=40)
+    result = purge(rig, batch_prefix="test_")["result"]
+    assert [r["id"] for r in result["candidates"]] == [mine]
+    assert (result["batchPrefix"], result["count"], result["unnamedCount"]) == ("test_", 1, 1)
+    env = purge_for_real(rig, batch_prefix="test_")
+    assert env["ok"] is True and env["result"]["purgedCount"] == 1, env
+    left = {n.removeprefix("flame_mcp_").removesuffix(".batch") for n in names(rig)}
+    assert left == {other, unnamed}
+    record = next(r for r in rig.records() if r["type"] == "purge")
+    assert record["batchPrefix"] == "test_" and record["purged"] == [mine]
+
+
+def test_a_purge_without_a_prefix_says_nothing_of_one(rig: Rig) -> None:
+    saved(rig, 1, days=40)
+    result = purge_for_real(rig)["result"]
+    assert "batchPrefix" not in result and "unnamedCount" not in result
+    (record,) = rig.records()
+    assert "batchPrefix" not in record
+
+
+@pytest.mark.parametrize("real", [{}, {"batch_prefix": "test_a"}])
+def test_the_token_is_bound_to_the_prefix(rig: Rig, real: dict[str, str]) -> None:
+    named(rig, 1, "test_a", days=40)
+    token = purge(rig, batch_prefix="test_")["result"]["token"]
+    before = names(rig)
+    env = purge(rig, **real, dry_run=False, token=token)
+    assert env["errorCode"] == "PRECONDITION_UNMET" and names(rig) == before, env
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"batch_prefix": ""},
+        {"batch_prefix": "caf\u00e9_"},
+        {"batch_prefix": "test_", "kind": "timeline"},
+        {"batch_prefix": "test_", "older_than_days": -1},
+        {"older_than_days": 0},
+        {"batch_prefix": "tes", "older_than_days": 0},
+    ],
+)
+def test_a_prefix_that_cannot_be_used_is_invalid_args(rig: Rig, args: dict[str, Any]) -> None:
+    named(rig, 1, "test_a", days=40)
+    before = names(rig)
+    assert purge(rig, **args)["errorCode"] == "INVALID_ARGS"
+    assert names(rig) == before and rig.exec.calls == []
+
+
+def test_a_short_prefix_is_enough_for_setups_older_than_a_day(rig: Rig) -> None:
+    mine = named(rig, 1, "test_a", days=40)
+    result = purge(rig, batch_prefix="t", older_than_days=1)["result"]
+    assert [r["id"] for r in result["candidates"]] == [mine]
+    assert result["lastDay"] == {"count": 0, "bytes": 0, "recorded": 0, "batches": []}
+
+
+def test_with_a_prefix_zero_days_takes_today_and_says_what_that_costs(rig: Rig) -> None:
+    today = named(rig, 1, "test_a", days=0.1)
+    old = named(rig, 2, "test_a", days=40)
+    env = purge(rig, batch_prefix="test", older_than_days=0)
+    result = env["result"]
+    assert [r["id"] for r in result["candidates"]] == [old, today]
+    assert result["lastDay"] == {"count": 1, "bytes": 110, "recorded": 1, "batches": ["test_a"]}
+    (line,) = env["degraded"]
+    assert "last day" in line and "journal.revert" in line
+    done = purge_for_real(rig, batch_prefix="test", older_than_days=0)
+    assert done["affected"] == 2 and done["degraded"] == [] and names(rig) == []
+
+
+def test_zero_days_leaves_what_was_saved_a_moment_ago(rig: Rig) -> None:
+    named(rig, 1, "test_a", days=5 / 1440)
+    settled = named(rig, 2, "test_a", days=15 / 1440)
+    result = purge(rig, batch_prefix="test", older_than_days=0)["result"]
+    assert [r["id"] for r in result["candidates"]] == [settled]
+
+
+def test_zero_days_still_holds_what_an_open_write_uses(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(batch_purge, "SETTLING", timedelta(0))
+    rig.exec.fault("node.create", "BRIDGE_LOST", when="after")
+    assert rig.do("node.create", {"target": BG1, "type": "Blur"})["ok"] is False
+    another_server(rig)
+    (checkpoint,) = {p.stem.removeprefix("flame_mcp_") for p in folder(rig).glob("*.batch")}
+    rig.runtime.journal.append(
+        {
+            "type": "checkpoint",
+            "id": checkpoint,
+            "ts": datetime.now(UTC).isoformat(),
+            "kind": "batch",
+            "batch": {"name": "test_held"},
+        }
+    )
+    result = purge(rig, batch_prefix="test", older_than_days=0)["result"]
+    assert (result["count"], result["held"]) == (0, [checkpoint])

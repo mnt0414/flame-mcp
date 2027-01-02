@@ -132,16 +132,7 @@ class SavedWrite:
             return env
 
         env = run_saved_read(ctx, op, _save_args(args), WORK_PREFIX, finish)
-        if env.get("ok") is True:
-            return None
-        raw = env.get("result")
-        found = {k: v for k, v in raw.items() if k != "error"} if isinstance(raw, dict) else {}
-        return Refusal(
-            as_error_code(str(env.get("errorCode"))),
-            f"nothing was run: {env.get('error')}",
-            hint=env.get("hint"),
-            result={**found, "ran": False},
-        )
+        return check_refusal(env)
 
     def run(self, ctx: ServerContext, op: RegisteredOperation, args: Args) -> dict[str, Any]:
         saved = False
@@ -149,14 +140,14 @@ class SavedWrite:
         def finish(_env: dict[str, Any], workdir: Path, started: float) -> dict[str, Any]:
             nonlocal saved
             saved = True
-            return self._load_edited(ctx, op, args, workdir, started)
+            return self.load_edited(ctx, op, args, workdir, started)
 
         env = run_saved_read(ctx, op, _save_args(args), WORK_PREFIX, finish)
         return env if saved else _not_written(env)
 
     def _edited(self, workdir: Path, args: Args) -> tuple[str, Edited]:
         """(the extension of the file, its edit)."""
-        file = _writable_file(workdir, args["target"], args.get("file"))
+        file = writable_file(workdir, args["target"], args.get("file"))
         try:
             has_one = (workdir / f"{SAVED_BASE}.{DESCRIPTION_FILE}").is_file()
             description = _read(workdir, DESCRIPTION_FILE) if has_one else ""
@@ -168,7 +159,7 @@ class SavedWrite:
         except SetupFormatError as exc:
             raise Refused(str(exc)) from None
 
-    def _load_edited(
+    def load_edited(
         self,
         ctx: ServerContext,
         op: RegisteredOperation,
@@ -250,6 +241,20 @@ class SavedWrite:
         return env
 
 
+def check_refusal(env: Mapping[str, Any]) -> Refusal | None:
+    """The refusal of a write whose check, a saved read, ended in `env`; None when it passed."""
+    if env.get("ok") is True:
+        return None
+    raw = env.get("result")
+    found = {k: v for k, v in raw.items() if k != "error"} if isinstance(raw, dict) else {}
+    return Refusal(
+        as_error_code(str(env.get("errorCode"))),
+        f"nothing was run: {env.get('error')}",
+        hint=env.get("hint"),
+        result={**found, "ran": False},
+    )
+
+
 def to_python(args: Args) -> str:
     """The save (`PHASE_SAVE`) or the load of the edited copy."""
     resolve = selectors.resolve_code(args["target"], "target")
@@ -298,7 +303,7 @@ def _loader(workdir: Path, file: str) -> str:
     return f"{file}_node" if file in WRITABLE_FILES else file
 
 
-def _writable_file(workdir: Path, target: Mapping[str, Any], asked: str | None) -> str:
+def writable_file(workdir: Path, target: Mapping[str, Any], asked: str | None) -> str:
     """The extension of the file with the channels: the inner nodes' or the node's own. `asked` is
     the one the caller chose."""
     files = [p.name.removeprefix(f"{SAVED_BASE}.") for p in workdir.iterdir() if p.is_file()]

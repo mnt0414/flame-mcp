@@ -26,6 +26,7 @@ from fake_media_tree import (
     PyBatch,
     PyClipNode,
     PyNode,
+    PyResolution,
 )
 from flame_mcp.journal import Index
 from flame_mcp.policy import Policy
@@ -1109,3 +1110,177 @@ def test_without_a_group_selector_the_op_must_still_accept_a_batch() -> None:
 
 def test_the_clip_node_helper_module_is_wired() -> None:
     assert PyClipNode("x").type.get_value() == "Clip"  # the fake the info tests rely on
+
+
+GRAIN_CHANNELS = tuple(f"State/TopCurve/Channel:{c}" for c in ("Red", "Green", "Blue"))
+
+
+def with_match_grain(rig: Rig) -> None:
+    bg(rig).node_types = [*bg(rig).node_types, "Match Grain"]
+
+
+def grain_notes(env: dict[str, Any]) -> list[str]:
+    return [n for n in env.get("degraded") or [] if "node.write_channels" in n]
+
+
+def test_a_new_match_grain_says_what_to_write_before_it_adds_grain(rig: Rig) -> None:
+    with_match_grain(rig)
+    env = rig.do("node.create", {"target": BG1, "type": "match grain"})
+    assert env["ok"] is True, env
+    [note] = grain_notes(env)
+    assert "State/TopCurve/Channel:Red" in note and ":Green" in note and ":Blue" in note
+    assert '{"keys": [[0, 1], [1, 1]]}' in note
+    assert "degradedNotes" not in env["result"]
+
+
+def test_a_plan_keeps_the_whole_match_grain_note(rig: Rig) -> None:
+    with_match_grain(rig)
+    step = {"op": "node.create", "args": {"target": BG1, "type": "Match Grain", "name": "mg"}}
+    env = rig.do("plan.run", {"steps": [step]})
+    assert env["ok"] is True, env
+    notes = grain_notes(env["result"]["steps"][0])
+    assert len(notes) == 1 and '{"keys": [[0, 1], [1, 1]]}' in notes[0]
+
+
+def test_other_node_types_come_without_a_note(rig: Rig) -> None:
+    env = rig.do("node.create", {"target": BG1, "type": "Blur"})
+    assert env["ok"] is True and not env.get("degraded")
+
+
+def add_resolution(found: PyNode) -> FakeAttr:
+    attr = FakeAttr(PyResolution(1920, 1080, 16))
+    found.resolution = attr  # type: ignore[attr-defined]
+    found.attributes.append("resolution")
+    return attr
+
+
+@pytest.mark.parametrize("values", [{}, {"name": "renamed"}])
+def test_the_resolution_of_an_action_node_is_not_written(rig: Rig, values: dict[str, Any]) -> None:
+    attr = add_resolution(node(rig, "action1"))
+    args = {"target": ACTION, "values": {**values, "resolution": {"width": 1280}}}
+    env = rig.do("node.set_attributes", args)
+    assert env["errorCode"] == "PRECONDITION_UNMET", env
+    assert env["result"] == {"ran": False}
+    assert "does not write the resolution of an Action" in env["error"]
+    assert "Resize" in env["error"]
+    assert attr.get_value().width == 1920 and rig.records() == []
+    assert "action1" in names(rig) and "node.set_attributes" not in sent(rig)
+
+
+def test_the_resolution_of_another_node_is_still_written(rig: Rig) -> None:
+    attr = add_resolution(node(rig, "blur1"))
+    env = rig.do("node.set_attributes", {"target": BLUR, "values": {"resolution": {"width": 1280}}})
+    assert env["ok"] is True, env
+    assert attr.get_value().width == 1280
+
+
+def test_other_attributes_of_an_action_node_are_still_written(rig: Rig) -> None:
+    add_resolution(node(rig, "action1"))
+    env = rig.do("node.set_attributes", {"target": ACTION, "values": {"bypass": True}})
+    assert env["ok"] is True, env
+
+
+def test_a_plan_step_that_writes_an_action_resolution_is_refused(rig: Rig) -> None:
+    attr = add_resolution(node(rig, "action1"))
+    step = {
+        "op": "node.set_attributes",
+        "args": {"target": ACTION, "values": {"resolution": {"width": 1280}}},
+    }
+    env = rig.do(
+        "plan.run",
+        {"steps": [{"op": "node.create", "args": {"target": BG1, "type": "Blur"}}, step]},
+    )
+    assert env["ok"] is False, env
+    assert env["result"]["steps"][1]["errorCode"] == "PRECONDITION_UNMET"
+    assert attr.get_value().width == 1920
+
+
+@pytest.fixture
+def shader(tmp_path: Path) -> str:
+    path = tmp_path / "Blur.glsl"
+    path.write_text("void main() {}")
+    return str(path)
+
+
+def spy_on_create(rig: Rig) -> list[tuple[str, ...]]:
+    bg(rig).node_types = [*bg(rig).node_types, "Matchbox"]
+    asked: list[tuple[str, ...]] = []
+    real = bg(rig).create_node
+
+    def spy(*args: str) -> PyNode:
+        asked.append(args)
+        return real(args[0])
+
+    bg(rig).create_node = spy  # type: ignore[assignment,method-assign]
+    return asked
+
+
+def matchbox(shader: str, **more: Any) -> dict[str, Any]:
+    return {"target": BG1, "type": "Matchbox", "shader": shader, **more}
+
+
+@pytest.mark.parametrize("suffix", [".glsl", ".mx"])
+def test_create_loads_the_shader_into_the_new_matchbox(
+    rig: Rig, tmp_path: Path, suffix: str
+) -> None:
+    path = tmp_path / f"Look{suffix}"
+    path.write_text("x")
+    asked = spy_on_create(rig)
+    env = rig.do("node.create", {**matchbox(str(path), name="look"), "type": "matchbox"})
+    assert env["ok"] is True, env
+    assert asked == [("Matchbox", str(path))]
+    assert env["result"]["shader"] == str(path) and env["result"]["node"]["name"] == "look"
+
+
+def test_create_without_a_shader_passes_flame_the_type_only(rig: Rig) -> None:
+    asked = spy_on_create(rig)
+    env = rig.do("node.create", {"target": BG1, "type": "Matchbox"})
+    assert env["ok"] is True, env
+    assert asked == [("Matchbox",)] and "shader" not in env["result"]
+
+
+def test_a_shader_for_another_type_is_refused(rig: Rig, shader: str) -> None:
+    env = rig.do("node.create", {"target": BG1, "type": "Blur", "shader": shader})
+    assert env["errorCode"] == "INVALID_ARGS" and "Matchbox" in env["error"], env
+    assert env["result"] == {"ran": False} and rig.exec.calls == [] and rig.records() == []
+
+
+@pytest.mark.parametrize(
+    ("given", "code"),
+    [
+        ("Blur.glsl", "INVALID_ARGS"),  # not absolute
+        ("{dir}/Blur.xml", "INVALID_ARGS"),
+        ("{dir}/\u30dc\u30b1.glsl", "INVALID_ARGS"),
+        ("{dir}/missing.glsl", "PRECONDITION_UNMET"),
+        ("{dir}/folder.glsl", "PRECONDITION_UNMET"),
+    ],
+)
+def test_a_shader_path_that_is_no_shader_file_is_not_sent(
+    rig: Rig, tmp_path: Path, given: str, code: str
+) -> None:
+    (tmp_path / "Blur.xml").write_text("x")
+    (tmp_path / "folder.glsl").mkdir()
+    spy_on_create(rig)
+    env = rig.do("node.create", matchbox(given.format(dir=tmp_path)))
+    assert env["errorCode"] == code, env
+    assert rig.exec.calls == [] and rig.records() == []
+
+
+def test_a_shader_gone_before_the_call_makes_no_node(rig: Rig, shader: str) -> None:
+    asked = spy_on_create(rig)
+
+    def remove(label: str | None) -> None:
+        if label == "node.create":
+            os.remove(shader)
+
+    rig.exec.before_run = remove
+    env = rig.do("node.create", matchbox(shader))
+    assert env["errorCode"] == "PRECONDITION_UNMET", env
+    assert asked == []
+
+
+def test_a_plan_step_loads_the_shader_too(rig: Rig, shader: str) -> None:
+    asked = spy_on_create(rig)
+    env = rig.do("plan.run", {"steps": [{"op": "node.create", "args": matchbox(shader)}]})
+    assert env["ok"] is True, env
+    assert asked == [("Matchbox", shader)]

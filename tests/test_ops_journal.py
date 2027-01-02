@@ -60,8 +60,9 @@ def test_list_pages(rig: Rig) -> None:
     groups = [set_values(rig, {"pos_x": float(i)})["journal"]["group"] for i in range(3)]
     page = rig.do("journal.list", {"limit": 1, "offset": 1})["result"]
     assert [i["group"] for i in page["items"]] == [groups[1]]
-    assert page["total"] == 3 and page["truncated"] is True
-    assert rig.do("journal.list", {"offset": 3})["result"]["items"] == []
+    assert page["total"] == 3 and page["truncated"] is True and page["nextOffset"] == 2
+    last = rig.do("journal.list", {"offset": 3})["result"]
+    assert last["items"] == [] and "nextOffset" not in last
 
 
 def test_list_of_an_empty_journal(rig: Rig) -> None:

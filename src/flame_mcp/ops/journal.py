@@ -119,16 +119,17 @@ def _list(args: Mapping[str, Any], ctx: ServerContext) -> ServerResult:
     index = Index(read.records)
     groups = index.newest_first()
     page = groups[offset : offset + limit]
-    return ServerResult(
-        result={
-            "total": len(groups),
-            "offset": offset,
-            "shown": len(page),
-            "truncated": offset + len(page) < len(groups),
-            "items": [index.group_summary(g) for g in page],
-            "skippedLines": read.skipped_lines,
-        }
-    )
+    result = {
+        "total": len(groups),
+        "offset": offset,
+        "shown": len(page),
+        "truncated": offset + len(page) < len(groups),
+        "items": [index.group_summary(g) for g in page],
+        "skippedLines": read.skipped_lines,
+    }
+    if result["truncated"]:
+        result["nextOffset"] = offset + len(page)
+    return ServerResult(result=result)
 
 
 def _show(args: Mapping[str, Any], ctx: ServerContext) -> ServerResult:
@@ -273,16 +274,17 @@ def _inflight(args: Mapping[str, Any], ctx: ServerContext) -> ServerResult:
     offset = int(args["offset"])
     listing = transport.read_inflight_records(ctx.run_dir)
     page = listing.items[offset : offset + limit]
-    return ServerResult(
-        result={
-            "total": listing.total,
-            "offset": offset,
-            "shown": len(page),
-            "truncated": offset + len(page) < len(listing.items),
-            "unreadable": listing.unreadable,
-            "items": [_inflight_row(item) for item in page],
-        }
-    )
+    result = {
+        "total": listing.total,
+        "offset": offset,
+        "shown": len(page),
+        "truncated": offset + len(page) < len(listing.items),
+        "unreadable": listing.unreadable,
+        "items": [_inflight_row(item) for item in page],
+    }
+    if result["truncated"]:
+        result["nextOffset"] = offset + len(page)
+    return ServerResult(result=result)
 
 
 def _check_fingerprint_one(ctx: ServerContext, view: IntentView) -> dict[str, Any]:

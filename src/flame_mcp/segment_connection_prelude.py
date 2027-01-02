@@ -179,7 +179,7 @@ def _sc_connections(seg, parent, version, track, limit, offset):
             'position in the sequence is not unique): count may include the target itself'
         )
     items = others[offset:offset + limit]
-    return {
+    out = {
         'count': len(others),
         'total': len(others),
         'offset': offset,
@@ -190,6 +190,9 @@ def _sc_connections(seg, parent, version, track, limit, offset):
         'items': items,
         'warnings': warnings,
     }
+    if out['truncated']:
+        out['nextOffset'] = offset + len(items)
+    return out
 
 
 def _sc_write_check(seg, parent, action, version, track):

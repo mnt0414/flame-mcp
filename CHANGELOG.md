@@ -2,6 +2,28 @@
 
 All notable changes to flame-mcp are recorded here.
 
+## 0.8.0
+
+124 operations in 13 categories, 2 more than in 0.7.0. The assistant can now make a mask that moves with keys on its Axis instead of a key on its shape at every frame, so the shape can be corrected in one place, and can add the nodes of a saved setup to the Batch group that is open.
+
+The bridge did not change. To update from 0.7.0, install the server again and restart your MCP client (see [Update](https://github.com/mnt0414/flame-mcp#update) in the README).
+
+### Added
+
+- `action.create_mask`: makes a GMask in an Action or GMask Tracer node with one shape and its movement. Give the shape and how far it moves, turns and scales, or the tracked shape of each frame: the first is kept, and the movement that comes closest to the others is keyed on the Axis. Shapes that one shape in motion cannot follow within `max_error` pixels are refused, with the worst frames in the result.
+- `batch.append_setup`: adds the nodes of a `.batch` setup file to the current Batch group, keeps the nodes it has, and puts a prefix of your choice in front of the name of every added node.
+- `node.create` takes `shader` for a Matchbox: the absolute path of a `.glsl` or `.mx` file. A path with no file is refused; Flame would make an empty node without an error.
+- `batch.list` with `reels=true`: the clips in the reels of each Batch group with their length, size, bit depth and file, without opening the group.
+- `journal.purge_checkpoints` with `kind="batch"` takes `batch_prefix`: only the setups saved from Batch groups whose name starts with it. With a prefix of at least 4 characters `older_than_days` can be 0. What was saved in the last 10 minutes stays. A dry run also says how much was saved within the last day.
+
+### Changed
+
+- `action.write_shape` says so in `degraded` when the keyed shapes it is given are one shape in motion, which `action.create_mask` writes as keys on the Axis.
+- `node.create` of a Match Grain says in `degraded` that the new node adds no grain, and what to write so that it does.
+- The five listings that had `offset` and no `nextOffset` have it now: `journal.list`, `journal.inflight`, `journal.list_checkpoints`, `node.read_channels` and `segment.connections`. `timeline.list_segments` with `all_tracks` says which tracks the default limit cut.
+- `action.add_media` refuses a `name` that is a number, alone or after `layer` (`7`, `layer1`, `layer_1`): Flame gives such a layer another name. The call ended in `partial:` with the layer made; now nothing is made (`INVALID_ARGS`).
+- `node.set_attributes` refuses the `resolution` of an Action (`PRECONDITION_UNMET`) before it writes: Flame takes the value without an error and does not change it. Put a Resize & Crop node after the Action.
+
 ## 0.7.0
 
 122 operations in 13 categories, the same as in 0.6.0. This release fixes two ways in which Flame could quit, and stops the points of a GMask Tracer from moving when Flame renders.

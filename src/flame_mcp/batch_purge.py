@@ -9,10 +9,10 @@ is not called.
 
 A setup is as old as the latest of its record and its files. One that a write with no known end
 saved or loads is `held`; when the journal cannot be read that is not known, so nothing is deleted.
-A setup of the last day is never a candidate: another server may have saved it and not yet
-journaled the write it is for. The `.batch` file goes first: a setup cut off half way is no longer
-offered for a restore, and what is left of it keeps its age, so that it is a candidate of the next
-run.
+A setup of the last day is a candidate only with a `batch_prefix`, and one of the last `SETTLING`
+never is: another server may have saved it and not yet journaled the write it is for. The `.batch`
+file goes first: a setup cut off half way is no longer offered for a restore, and what is left of it
+keeps its age, so that it is a candidate of the next run.
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ import re
 import shutil
 import stat
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -57,6 +57,12 @@ NOTE: Final[str] = (
     "journal.restore_checkpoint of those are no longer possible. The others are of no use to these "
     "two any more; batch.load_setup with the path still works. unknown = what the folder holds "
     "that is not a setup batch.checkpoint wrote: it is never deleted here."
+)
+SETTLING: Final[timedelta] = timedelta(minutes=10)
+"""Far longer than a write takes from its checkpoint to its intent."""
+LAST_DAY_NOTE: Final[str] = (
+    " lastDay = the candidates saved within the last day: deleting them means the writes of today "
+    "that they are the undo of can no longer be reverted."
 )
 
 
@@ -191,9 +197,20 @@ def _refuse_broken_lines(count: int) -> None:
         )
 
 
-def _token(setups: Iterable[SavedSetup], days: int) -> str:
+def _last_day(setups: list[SavedSetup]) -> dict[str, Any]:
+    since = cutoff_before(1)
+    recent = [s for s in setups if s.saved >= since]
+    return {
+        "count": len(recent),
+        "bytes": sum(s.size for s in recent),
+        "recorded": sum(s.recorded for s in recent),
+        "batches": sorted({s.batch for s in recent if s.batch is not None})[:MAX_LISTED],
+    }
+
+
+def _token(setups: Iterable[SavedSetup], days: int, prefix: str | None) -> str:
     material = [[s.id, s.saved.isoformat(), s.size, [p.name for p in s.paths]] for s in setups]
-    text = json.dumps([BATCH_KIND.name, days, material])
+    text = json.dumps([BATCH_KIND.name, days, prefix, material])
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:TOKEN_LENGTH]
 
 
@@ -253,7 +270,11 @@ def _delete(setups: list[SavedSetup]) -> tuple[list[SavedSetup], list[dict[str, 
 
 
 def _journal_purge(
-    ctx: ServerContext, days: int, deleted: list[SavedSetup], failed: list[dict[str, Any]]
+    ctx: ServerContext,
+    days: int,
+    prefix: str | None,
+    deleted: list[SavedSetup],
+    failed: list[dict[str, Any]],
 ) -> tuple[str | None, str | None]:
     """(the id of the purge record, why it could not be written). A setup of which a part is gone
     counts as purged: nothing can be restored from it."""
@@ -274,6 +295,8 @@ def _journal_purge(
         "notDeleted": [str(row["id"]) for row in failed],
         "reelsDeleted": [],
     }
+    if prefix is not None:
+        record["batchPrefix"] = prefix
     try:
         ctx.journal.append(record)
     except OSError as exc:
@@ -323,8 +346,9 @@ def _listing(folder: Folder) -> dict[str, Any]:
 def purge_saved_setups(args: Mapping[str, Any], ctx: ServerContext) -> ServerResult:
     days = int(args.get("older_than_days", DEFAULT_OLDER_THAN_DAYS))
     dry_run = bool(args["dry_run"])
+    prefix: str | None = args.get("batch_prefix")
     directory = checkpoint_dir(ctx.journal)
-    cutoff = cutoff_before(days)
+    cutoff = min(cutoff_before(days), datetime.now(UTC) - SETTLING)
     with ctx.write_lock:
         try:
             _refuse_unreadable_journal(ctx.journal)
@@ -337,8 +361,14 @@ def purge_saved_setups(args: Mapping[str, Any], ctx: ServerContext) -> ServerRes
                 f"read ({exc})",
                 result={"ran": False, "directory": str(directory)},
             ) from exc
+        by_prefix: dict[str, Any] = {}
+        if prefix is not None:
+            unnamed = sum(s.batch is None for s in folder.candidates)
+            named = [s for s in folder.candidates if (s.batch or "").startswith(prefix)]
+            folder = replace(folder, candidates=named)
+            by_prefix = {"batchPrefix": prefix, "unnamedCount": unnamed}
         setups = folder.candidates
-        token = _token(setups, days)
+        token = _token(setups, days, prefix)
         if not dry_run:
             refusal = token_refusal(args.get("token"), token, len(setups))
             if refusal is not None:
@@ -348,6 +378,7 @@ def purge_saved_setups(args: Mapping[str, Any], ctx: ServerContext) -> ServerRes
             "kind": BATCH_KIND.name,
             "dryRun": dry_run,
             "olderThanDays": days,
+            **by_prefix,
             "directory": str(directory),
             **_listing(folder),
             "journalSkippedLines": read.skipped_lines,
@@ -355,9 +386,12 @@ def purge_saved_setups(args: Mapping[str, Any], ctx: ServerContext) -> ServerRes
             "note": NOTE,
         }
         if dry_run:
+            result["lastDay"] = _last_day(setups)
+            if result["lastDay"]["count"]:
+                result["note"] += LAST_DAY_NOTE
             return ServerResult(result=result)
         deleted, failed = _delete(setups)
-        record_id, journal_error = _journal_purge(ctx, days, deleted, failed)
+        record_id, journal_error = _journal_purge(ctx, days, prefix, deleted, failed)
         result |= {
             "purgedCount": len(deleted),
             "purgedBytes": sum(s.size for s in deleted),

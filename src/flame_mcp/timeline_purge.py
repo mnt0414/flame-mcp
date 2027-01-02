@@ -72,6 +72,8 @@ UNRECORDED_NOTE: Final[str] = (
     "purge's deleted copies show as `missing` in a dry run."
 )
 DEFAULT_OLDER_THAN_DAYS: Final[int] = 30
+LAST_DAY_PREFIX_MIN: Final[int] = 4
+"""The shortest `batch_prefix` that lets kind='batch' take setups of the last day."""
 MAX_GROUPS: Final[int] = 50
 TOKEN_LENGTH: Final[int] = 32
 
@@ -176,16 +178,22 @@ def cutoff_before(days: int) -> datetime:
 
 
 def purge_precheck(args: Mapping[str, Any], policy: Any) -> Refusal | None:
-    """Refuse with INVALID_ARGS kind='batch' with less than a day, or a `groups` argument that is
+    """Refuse with INVALID_ARGS `batch_prefix` without kind='batch', kind='batch' with less than a
+    day and no `batch_prefix` of `LAST_DAY_PREFIX_MIN` characters, or a `groups` argument that is
     not 1 to 50 distinct non-empty strings, or that comes with `older_than_days` (which has no
     default filled in, so its presence in `args` is the caller's own); nothing is sent to Flame. The
     type of the array and its elements and ASCII are checked against the schema before this runs."""
     is_batch = args.get("kind") == BATCH_KIND.name
-    if is_batch and args.get("older_than_days", DEFAULT_OLDER_THAN_DAYS) < 1:
+    prefix = args.get("batch_prefix")
+    if prefix is not None and not is_batch:
+        return Refusal("INVALID_ARGS", "`batch_prefix` needs kind='batch'", result={"ran": False})
+    days = args.get("older_than_days", DEFAULT_OLDER_THAN_DAYS)
+    if is_batch and days < 1 and len(prefix or "") < LAST_DAY_PREFIX_MIN:
         return Refusal(
             "INVALID_ARGS",
-            "`older_than_days` must be at least 1 with kind='batch': a setup of the last day may "
-            "be the undo of a write that is running",
+            "`older_than_days` must be at least 1 with kind='batch' unless `batch_prefix` has at "
+            f"least {LAST_DAY_PREFIX_MIN} characters: a setup of the last day may be the undo of "
+            "a write that is running",
             result={"ran": False},
         )
     if "groups" not in args:
@@ -353,7 +361,8 @@ def token_refusal(given: Any, current: str, count: int) -> ServerOpError | None:
     elif given != current:
         reason = (
             "the `token` is not the one for what would be deleted now (the candidates changed "
-            "since that dry run, or it was run with another older_than_days / groups)"
+            "since that dry run, or it was run with another older_than_days / groups / "
+            "batch_prefix)"
         )
     else:
         return None

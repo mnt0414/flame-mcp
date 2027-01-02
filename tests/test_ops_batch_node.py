@@ -5,6 +5,7 @@ the fake tree (no bridge)."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -20,9 +21,11 @@ from fake_media_tree import (
     PyReel,
     PyReelGroup,
     PyRenderNode,
+    PyTime,
     PyWriteFileNode,
 )
 from flame_mcp import selectors
+from flame_mcp.ops.batch import MAX_LISTED_CLIPS
 from flame_mcp.registry import Registry
 from flame_mcp.types import Category, OperationParam, OperationSpec
 from op_test_helpers import run_op
@@ -560,3 +563,120 @@ def test_batch_list_outputs_stops_after_the_time_budget(monkeypatch: pytest.Monk
     assert [i["outputs"] for i in value["items"]] == [[], []]
     assert value["truncated"] is True and value["nextOffset"] == 2
     assert value["stoppedEarly"] == {"reason": "time budget", "budgetS": 5.0, "read": 2}
+
+
+def _listed_clip(name: str, path: str | None = "/media/a.mov") -> SimpleNamespace:
+    clip = SimpleNamespace(
+        name=FakeAttr(name),
+        duration=FakeAttr(PyTime(48)),
+        width=FakeAttr(1920),
+        height=FakeAttr(1080),
+        bit_depth=FakeAttr(10),
+        versions=[],
+    )
+    if path is not None:
+        segment = SimpleNamespace(file_path=path)
+        clip.versions = [SimpleNamespace(tracks=[SimpleNamespace(segments=[segment])])]
+    return clip
+
+
+def _reel(name: str, *clips: SimpleNamespace) -> SimpleNamespace:
+    return SimpleNamespace(name=FakeAttr(name), clips=list(clips))
+
+
+def _reels_world(*reels: SimpleNamespace, shelf: tuple[SimpleNamespace, ...] = ()) -> FakeFlame:
+    group = PyBatch("BG", "u-bg")
+    group.reels = list(reels)  # type: ignore[arg-type]
+    group.shelf_reels = list(shelf)  # type: ignore[arg-type]
+    return FakeFlame(desktop=PyDesktop(batch_groups=[group]))
+
+
+def _list_reels(flame: FakeFlame) -> dict[str, Any]:
+    result = run_op(make_registry(), "batch.list", {"limit": 50, "reels": True}, flame)
+    assert result["opError"] is None, result
+    item: dict[str, Any] = result["value"]["items"][0]
+    return item
+
+
+def test_batch_list_does_not_read_reels_by_default() -> None:
+    flame = _reels_world(_reel("R1", _listed_clip("c1")))
+    result = run_op(make_registry(), "batch.list", {"limit": 50}, flame)
+    assert "reels" not in result["value"]["items"][0]
+
+
+def test_batch_list_reels_lists_the_clips_of_schematic_and_shelf_reels() -> None:
+    flame = _reels_world(
+        _reel("R1", _listed_clip("c1")), shelf=(_reel("S1", _listed_clip("c2", None)),)
+    )
+    item = _list_reels(flame)
+    row = {"name": "c1", "frames": 48, "width": 1920, "height": 1080, "bitDepth": 10}
+    assert item["reels"] == [
+        {"name": "R1", "clipCount": 1, "clips": [{**row, "filePath": "/media/a.mov"}]}
+    ]
+    assert item["shelfReels"] == [
+        {"name": "S1", "clipCount": 1, "clips": [{**row, "name": "c2", "filePath": None}]}
+    ]
+    assert item["clipsTruncated"] is False
+
+
+def test_batch_list_reels_cuts_the_clips_of_a_group_at_the_limit_and_says_so() -> None:
+    clips = [_listed_clip(f"c{i}") for i in range(MAX_LISTED_CLIPS - 1)]
+    flame = _reels_world(
+        _reel("R1", *clips), shelf=(_reel("S1", _listed_clip("x"), _listed_clip("y")),)
+    )
+    item = _list_reels(flame)
+    assert len(item["reels"][0]["clips"]) == MAX_LISTED_CLIPS - 1
+    assert item["shelfReels"][0]["clipCount"] == 2
+    assert [c["name"] for c in item["shelfReels"][0]["clips"]] == ["x"]
+    assert item["clipsTruncated"] is True
+
+
+def test_batch_list_reels_is_null_for_what_cannot_be_read() -> None:
+    broken = _listed_clip("c1")
+    del broken.width
+    flame = _reels_world(_reel("R1", broken), SimpleNamespace(name=FakeAttr("R2")))
+    first, second = _list_reels(flame)["reels"]
+    assert first["clips"][0]["width"] is None and first["clips"][0]["height"] == 1080
+    assert second == {"name": "R2", "clipCount": None, "clips": None}
+
+
+def _never_read(group: Any) -> Any:
+    raise AssertionError("duration or start_frame was read")
+
+
+class _ReelsOnlyBatch(_ReadTrackingBatch):
+    duration = property(_never_read, lambda _group, _value: None)
+    start_frame = property(_never_read, lambda _group, _value: None)
+
+
+def test_batch_list_reels_reads_neither_nodes_nor_duration_nor_start_frame() -> None:
+    group = _ReelsOnlyBatch("G0", "u0")
+    reads: list[PyBatch] = []
+    group.on_read = reads.append
+    group.reels = [_reel("R1", _listed_clip("c1"))]  # type: ignore[list-item]
+    flame = FakeFlame(desktop=PyDesktop(batch_groups=[group]))
+    reads.clear()
+    _list_reels(flame)
+    assert reads == []
+
+
+def test_batch_list_reels_stops_after_the_time_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [1000.0]
+
+    class Slow(SimpleNamespace):
+        @property
+        def clips(self) -> list[Any]:
+            clock[0] += 3.0
+            return []
+
+    groups = []
+    for i in range(4):
+        group = PyBatch(f"G{i}", f"u{i}")
+        group.reels = [Slow(name=FakeAttr("R"))]  # type: ignore[list-item]
+        groups.append(group)
+    flame = FakeFlame(desktop=PyDesktop(batch_groups=groups))
+    with monkeypatch.context() as patch:
+        patch.setattr("time.monotonic", lambda: clock[0])
+        result = run_op(make_registry(), "batch.list", {"limit": 50, "reels": True}, flame)
+    value = result["value"]
+    assert value["nextOffset"] == 2 and value["stoppedEarly"]["read"] == 2

@@ -16,6 +16,7 @@ from typing import Any, Final
 
 from flame_mcp import selectors
 from flame_mcp.effective_effect import overwrite_precheck
+from flame_mcp.node_prelude import SHADER_SUFFIXES
 from flame_mcp.ops._common import batch_target_param, build_source, raise_if_error
 from flame_mcp.ops._node_common import (
     CHECKPOINTED_NODE_NOTE,
@@ -49,11 +50,39 @@ def _create_to_python(args: Mapping[str, Any]) -> str:
         selectors.resolve_code(args["target"], "target"),
         "\n".join(
             [
-                f"_result = _create_node(target, {args['type']!r}, {args.get('name')!r})",
+                f"_result = _create_node(target, {args['type']!r}, {args.get('name')!r}, "
+                f"{args.get('shader')!r})",
                 raise_if_error("SILENT_NOOP"),
             ]
         ),
     )
+
+
+def _create_precheck(args: Mapping[str, Any], policy: Any) -> Refusal | None:
+    shader = args.get("shader")
+    if shader is None:
+        return None
+    if str(args["type"]).lower() != "matchbox":
+        return Refusal(
+            "INVALID_ARGS",
+            f"nothing was run: shader goes with type 'Matchbox' only, not {args['type']!r}",
+            result={"ran": False},
+        )
+    if not os.path.isabs(shader) or not shader.endswith(SHADER_SUFFIXES):
+        return Refusal(
+            "INVALID_ARGS",
+            f"nothing was run: shader must be the absolute path of a .glsl or .mx file, got "
+            f"{shader!r}",
+            result={"ran": False},
+        )
+    if not os.path.isfile(shader):
+        return Refusal(
+            "PRECONDITION_UNMET",
+            f"nothing was run: there is no shader file at {shader!r} on this machine. Flame "
+            "would make an empty node without an error, so it is not called.",
+            result={"ran": False},
+        )
+    return None
 
 
 def _create_check(rt: Any, args: Mapping[str, Any]) -> Refusal | None:
@@ -294,7 +323,11 @@ def register_writes(registry: Registry) -> None:
                 "front, and so is a `name` another node of the group already has (a "
                 "non-current group would silently get two nodes with one name). Flame checks a "
                 "new name against the CURRENT group's nodes, so naming can still fail when the "
-                "current group holds a node with that name. The node is read back: result.node = "
+                "current group holds a node with that name. With type 'Matchbox', `shader` loads "
+                "a .glsl / .mx file into the new node, which is named after the shader unless "
+                "`name` is given (result.shader); without it the Matchbox is empty. A missing "
+                "file is refused before and inside Flame (PRECONDITION_UNMET): Flame would make "
+                "an empty node without an error. The node is read back: result.node = "
                 "{name, pyType, type, pos, sameNameCount}, typeAsRequested / typeAsCanonical, "
                 "addedNames. No new node is SILENT_NOOP. A node that exists but is not as asked "
                 "(the naming raised, or raised nothing and no node has that name; more than one "
@@ -328,9 +361,19 @@ def register_writes(registry: Registry) -> None:
                     non_empty=True,
                     no_control=True,
                 ),
+                OperationParam(
+                    name="shader",
+                    type="string",
+                    description="With type 'Matchbox' only: absolute path of the .glsl or .mx "
+                    "file on the Flame machine to load into the new node.",
+                    required=False,
+                    non_empty=True,
+                    no_control=True,
+                ),
             ),
             accepts=("batch",),
             to_python=_create_to_python,
+            precheck=_create_precheck,
             checkpoint=CheckpointSpec(check=_create_check),
             sample_args={
                 "target": {"kind": "batch", "name": "sample"},

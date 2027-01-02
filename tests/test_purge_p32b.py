@@ -499,6 +499,7 @@ def test_the_op_is_declared_destructive_and_not_undoable() -> None:
         "kind": "timeline",
         "older_than_days": NO_DEFAULT,
         "groups": NO_DEFAULT,
+        "batch_prefix": NO_DEFAULT,
         "dry_run": True,
         "token": NO_DEFAULT,
     }

@@ -100,6 +100,13 @@ def _info_to_python(args: Mapping[str, Any]) -> str:
     )
 
 
+def _resolution_guard_src(args: Mapping[str, Any]) -> str:
+    if "resolution" not in args["keys"]:
+        return ""
+    # `_result` is what the refusal carries; the read below overwrites it when nothing is refused
+    return "_result = {'ran': False}\n_refuse_action_resolution(target)"
+
+
 def register(registry: Registry) -> None:
     registry.register_category(CATEGORY)
 
@@ -238,6 +245,7 @@ def register(registry: Registry) -> None:
         stable_src=lambda _args: "_stable = _stable_node(target, target__batch)",
         revert_kinds=("node",),
         group_var="target__batch",
+        write_guard_src=_resolution_guard_src,
         note=(
             "Node names: writing `name` is refused up front when another node of the same "
             "group already has that name, or when it holds a control character (a newline, a "
@@ -252,6 +260,8 @@ def register(registry: Registry) -> None:
             "A resolution attribute is written as {width, height, bit_depth, frame_ratio, "
             "scan_mode}, any of them (the others keep their value; scan_mode can only be given "
             "with the value it already has). "
+            "The resolution of an Action node is not written (PRECONDITION_UNMET): to change the "
+            "size, put a Resize & Crop node after it. "
             "When only part of it takes effect the call ends in FLAME_API_ERROR: result.after "
             "holds what was read back, result.failed the fields that did not take, and "
             "journal.revert still puts the changed fields back. A Colour Source takes bit_depth "

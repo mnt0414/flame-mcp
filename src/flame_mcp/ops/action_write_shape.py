@@ -5,10 +5,11 @@ The run is `_saved_write`; what is written into the file and how it is judged is
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any, Final
 
-from flame_mcp import setup_shape_write
+from flame_mcp import mask_motion, setup_shape_write
 from flame_mcp.ops._node_common import (
     CHECKPOINTED_NODE_NOTE,
     batch_of_action_node,
@@ -28,7 +29,7 @@ from flame_mcp.ops._saved_write import (
 )
 from flame_mcp.ops.node_writes import NODE_REQUIRES
 from flame_mcp.registry import Registry
-from flame_mcp.setup_shapes import Mask, has_points, read_mask
+from flame_mcp.setup_shapes import has_points, read_mask
 from flame_mcp.types import (
     CheckpointSpec,
     OperationParam,
@@ -40,6 +41,10 @@ from flame_mcp.types import (
 SHAPE_WRITE_OP: Final[str] = "action.write_shape"
 
 _SIZE_KEYS: Final[tuple[str, str]] = ("width", "height")
+_MIN_SHAPES_TO_FIT: Final[int] = 3
+"""Two shapes are a move from one to the other; from three on the keys may be a tracked motion."""
+_STILL: Final[float] = 0.01
+"""Pixels: shapes this close to the first are the same shape."""
 _MAX_SIDE: Final[int] = 100_000
 """Pixels: far above any picture, and the aspect ratio still has digits."""
 _TRACER_FILE: Final[str] = "mask"
@@ -71,7 +76,9 @@ _DESCRIPTION = (
     "changes smoothly. [] removes it, and without the argument the mask keeps the one it has. "
     "Every shape needs the same number of points, in the same order. Frames are the Batch "
     "group's own frame numbers. To move the whole mask, key its Axis with node.write_channels "
-    "and keep one shape. "
+    "and keep one shape. When three or more keyed shapes are one shape in motion, they are "
+    "written as asked, and result.fit and a note in `degraded` say that shape keys are not "
+    "needed. "
     f"At least {setup_shape_write.MIN_POINTS} points a shape, at most "
     f"{setup_shape_write.MAX_WRITE_POINTS} points in all shapes of a call. "
     "A mask that already has points is refused (PRECONDITION_UNMET) unless overwrite=true, and "
@@ -102,7 +109,7 @@ def _outline(args: Args) -> tuple[setup_shape_write.Outline | None, list[str]]:
     )
 
 
-def _size_problems(size: object) -> list[str]:
+def size_problems(size: object) -> list[str]:
     if size is None:
         return []
     if (
@@ -117,13 +124,13 @@ def _size_problems(size: object) -> list[str]:
     ]
 
 
-def _with_frame(text: str, mask: Mask, args: Args) -> str:
-    """The points are pixels of the node's frame: a Tracer whose masks are all empty gets the frame
-    of the picture they were measured on, anything else that does not fit is refused."""
+def framed_for_points(text: str, width: float | None, height: float | None, args: Args) -> str:
+    """The points are pixels of the node's frame (`width` x `height`): a Tracer whose masks are all
+    empty gets the frame of the picture they were measured on, anything else that does not fit is
+    refused. Also used by `action.create_mask`."""
     asked = args.get("frame_size")
     if asked is None and args[FILE_ARG] != _TRACER_FILE:
         return text
-    width, height = mask.frame_width, mask.frame_height
     found = {"width": width, "height": height}
     if width is None or height is None:
         raise Refused(
@@ -153,7 +160,7 @@ def _with_frame(text: str, mask: Mask, args: Args) -> str:
 
 def _precheck(args: Mapping[str, Any], policy: Any) -> Refusal | None:
     _found, problems = _outline(args)
-    problems = [*problems, *_size_problems(args.get("frame_size"))]
+    problems = [*problems, *size_problems(args.get("frame_size"))]
     if not problems:
         return None
     return Refusal(
@@ -168,9 +175,41 @@ def _edit(text: str, args: Args) -> Edited:
     assert outline is not None  # _precheck
     name = str(args["target"]["name"])
     mask = read_mask(text, name)
-    framed = _with_frame(text, mask, args)
+    framed = framed_for_points(text, mask.frame_width, mask.frame_height, args)
     edited = setup_shape_write.edit(framed, name, outline, bool(args.get("overwrite", False)))
     return Edited(edited, setup_shape_write.summary(mask))
+
+
+def _fit_note(outline: setup_shape_write.Outline) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """What to say of keyed shapes that one shape and a motion would have given."""
+    keyed = [(frame, points) for frame, points in outline.shapes if frame is not None]
+    if len(keyed) < _MIN_SHAPES_TO_FIT:
+        return {}, ()
+    try:
+        fit = mask_motion.fit(keyed)
+    except mask_motion.DegenerateShape:
+        return {}, ()
+    no_size = any(motion.scale <= 0 for motion in fit.motion)
+    if fit.max_error > mask_motion.DEFAULT_MAX_ERROR or no_size:
+        return {}, ()
+    first = mask_motion.sample(keyed[0][1])
+    if all(
+        math.dist(a, b) <= _STILL
+        for _frame, points in keyed[1:]
+        for a, b in zip(first, mask_motion.sample(points), strict=True)
+    ):
+        note = (
+            f"the {len(keyed)} keyed shapes are the same: no shape keys are needed, one shape "
+            "written with points does the same"
+        )
+    else:
+        note = (
+            f"the {len(keyed)} keyed shapes are one shape that moves, turns or changes size, to "
+            f"within {mask_motion.DEFAULT_MAX_ERROR} px at their frames (result.fit): shape keys "
+            "are not needed. action.create_mask writes one shape and keys its Axis, so the shape "
+            "can be corrected in one place"
+        )
+    return {"fit": fit.report()}, (note,)
 
 
 def _judge(edited: Edited, after: str, args: Args) -> Judgement:
@@ -187,7 +226,13 @@ def _judge(edited: Edited, after: str, args: Args) -> Judgement:
         "after": setup_shape_write.summary(mask),
         "normalized": verdict.normalized,
     }
-    return Judgement(result, mismatched, verdict.others)
+    notes: tuple[str, ...] = ()
+    if not mismatched:
+        outline, _problems = _outline(args)
+        assert outline is not None  # _precheck
+        fit, notes = _fit_note(outline)
+        result.update(fit)
+    return Judgement(result, mismatched, verdict.others, notes)
 
 
 _WRITE: Final[SavedWrite] = SavedWrite(

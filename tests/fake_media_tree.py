@@ -18,7 +18,7 @@ import json
 import os
 import re
 from collections.abc import Iterable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 _UID_SEQ = itertools.count(1)
 
@@ -1374,6 +1374,15 @@ class PyNode(PyFlameObject):
     """A Batch node: `attributes` lists names; each is a `FakeAttr` instance
     attribute (pass `extra` to add type-specific ones)."""
 
+    if not TYPE_CHECKING:  # hidden from mypy: tests assign methods over a node's
+
+        def __setattr__(self, name: str, value: Any) -> None:
+            """An assignment of a string to `name` renames, like the real attribute."""
+            if name == "name" and isinstance(value, str) and "name" in self.__dict__:
+                self.name.set_value(value)
+            else:
+                super().__setattr__(name, value)
+
     def __init__(
         self,
         name: str,
@@ -1822,6 +1831,7 @@ class PyBatch(PyFlameObject):
         self.save_calls: list[str] = []
         self.load_calls: list[str] = []
         self.load_return: Any = True
+        self.append_returns: Any = True
         self.save_writes_nothing = False
         self.save_stem_suffix = ""  # a rewrite of the name the caller could not predict
         self.save_setup_extra_files: dict[str, str] = {}  # node files save_setup writes beside
@@ -2212,6 +2222,22 @@ class PyBatch(PyFlameObject):
         taken = {str(r.name.get_value()) for r in [*rebuilt, *kept]}
         self.reels = [*self.add_default_reels(taken), *rebuilt, *kept]
         return clips
+
+    def append_setup(self, path: str, confirm: bool = True) -> Any:
+        """The saved nodes are added after the ones there. A taken name is numbered for an Action,
+        a Colour Correct or a Matchbox and left as it is for any other type (measured on
+        2025.2.4). Wiring of the added nodes and their reel clips are not modelled."""
+        with open(path, encoding="utf-8") as fh:
+            payload = json.load(fh)
+        for entry in payload["nodes"]:
+            name = entry["name"]
+            taken = [str(n.name.get_value()) for n in self.nodes]
+            if entry["type"] in ("Action", "Colour Correct", "Matchbox"):
+                name = numbered_name(name, taken)
+            node = PyNode(name, entry["type"])
+            node._owner = self
+            self.nodes = [*self.nodes, node]
+        return self.append_returns
 
     def load_setup(self, path: str) -> Any:
         """Nodes come back as they were saved: type, wiring, settings, an Action's inner nodes

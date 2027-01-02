@@ -135,6 +135,7 @@ def test_the_list_is_paged_and_the_count_is_of_all(rig: Rig) -> None:
     assert first["count"] == 2 and first["shown"] == 1 and first["truncated"] is True
     rest = rig.do(CONNECTIONS, {"target": a_seg(), "limit": 1, "offset": 1})["result"]
     assert rest["shown"] == 1 and rest["truncated"] is False and rest["offset"] == 1
+    assert first["nextOffset"] == 1 and "nextOffset" not in rest
     assert {first["items"][0]["sequence"]["name"], rest["items"][0]["sequence"]["name"]} == {
         "S2",
         "S3",

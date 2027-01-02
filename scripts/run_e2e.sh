@@ -86,6 +86,9 @@ p7_write_shape|standard|p3|yes|no|no|-|setup, stages s, k, r, z
 p7_action_edit|standard|p3|yes|no|no|-|setup, stages m, g, d, f, n, z
 p7_node_channels|standard|p3|yes|no|no|-|setup, stages c, r, t, p, z
 p120_render_nodes|standard|p3|yes|no|no|-|setup, stages n, s, r, f, c, t, l, z
+p126_create_mask|standard|p3|yes|no|no|-|setup, stages m, r, z
+p126_append|standard|p3|yes|no|no|-|setup, stages a, r, z
+p126_small|standard|p3|yes|no|no|-|setup, stages o, h, l, z
 w3_timewarp|standard|p3|yes|no|no|FLAME_MCP_W3_SETUP=|setup, stages t, r, n, i, z
 EOF
 }

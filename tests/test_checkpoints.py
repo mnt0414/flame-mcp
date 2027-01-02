@@ -527,6 +527,8 @@ def test_list_checkpoints_newest_first_with_file_existence(rig: Rig) -> None:
     assert env["result"]["total"] == 2 and items[0]["label"] == "two"
     paged = rig.do("journal.list_checkpoints", {"limit": 1, "offset": 1})["result"]
     assert paged["shown"] == 1 and paged["items"][0]["id"] == first["checkpoint"]
+    assert "nextOffset" not in paged and "nextOffset" not in env["result"]
+    assert rig.do("journal.list_checkpoints", {"limit": 1})["result"]["nextOffset"] == 1
 
 
 def test_show_of_a_restore_group_includes_its_pre_restore_checkpoint(rig: Rig) -> None:

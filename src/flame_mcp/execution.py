@@ -26,7 +26,9 @@ from typing import Any, Final
 from flame_mcp import envelope as envelope_mod
 from flame_mcp import transport
 from flame_mcp.action_edit_prelude import ACTION_EDIT_HELPER
+from flame_mcp.action_mask_prelude import ACTION_MASK_HELPER
 from flame_mcp.attribute_prelude import ATTRIBUTE_HELPER
+from flame_mcp.batch_append_prelude import BATCH_APPEND_HELPER
 from flame_mcp.batch_delete_prelude import BATCH_DELETE_HELPER
 from flame_mcp.batch_prelude import BATCH_HELPER
 from flame_mcp.checkpoint_prelude import CHECKPOINT_HELPER
@@ -475,9 +477,11 @@ _HELPER_LINES: Final[tuple[str, ...]] = tuple(
         ATTRIBUTE_HELPER,
         CHECKPOINT_HELPER,
         BATCH_HELPER,
+        BATCH_APPEND_HELPER,
         NODE_HELPER,
         ACTION_HELPER,
         ACTION_EDIT_HELPER,
+        ACTION_MASK_HELPER,
         RENDER_HELPER,
         DESKTOP_HELPER,
         MEDIA_HELPER,

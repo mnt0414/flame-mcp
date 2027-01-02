@@ -319,6 +319,7 @@ class Runtime:
         list_fields.select_fields(op.list_fields, op_args, env)
         if limit_omitted and "limit" in op_args:
             limit_notes += _more_follow_notes(env.get("result"), op_args["limit"], op.max_limit)
+        limit_notes += _last_day_notes(env.get("result"))
         if limit_notes:
             env["degraded"] = [*env.get("degraded", []), *limit_notes]
         return env
@@ -476,12 +477,39 @@ def _more_follow_notes(result: Any, limit: Any, max_limit: int) -> list[str]:
     stopped (`stoppedEarly`) was not cut by the limit."""
     if not isinstance(result, dict) or "stoppedEarly" in result:
         return []
+    if isinstance(result.get("tracks"), list):
+        return _cut_tracks_notes(result["tracks"], limit, max_limit)
     next_offset = result.get("nextOffset")
     if not isinstance(next_offset, int):
         return []
     return [
         f"{result.get('shown')} of {result.get('total')} items returned (default limit {limit}): "
         f"more follow. Continue with offset={next_offset}, or pass limit (up to {max_limit})."
+    ]
+
+
+def _cut_tracks_notes(tracks: list[Any], limit: Any, max_limit: int) -> list[str]:
+    """The `degraded` note of a listing paged per track. A track with fewer items than `limit` was
+    cut by something else, which the result says itself."""
+    cut = sum(bool(t.get("truncated")) and len(t.get("items", ())) == limit for t in tracks)
+    if not cut:
+        return []
+    return [
+        f"{cut} of {len(tracks)} tracks were cut at the default limit of {limit} segments per "
+        f"track: pass limit (up to {max_limit}), or read a cut track by itself with track and "
+        "offset."
+    ]
+
+
+def _last_day_notes(result: Any) -> list[str]:
+    """The `degraded` note of a purge dry run whose candidates reach into the last day."""
+    last_day = result.get("lastDay") if isinstance(result, dict) else None
+    if not isinstance(last_day, dict) or not last_day.get("count"):
+        return []
+    return [
+        f"{last_day['count']} candidate(s) were saved within the last day, {last_day['recorded']} "
+        "of them named by the journal: once deleted, journal.revert of those writes is no longer "
+        "possible (result.lastDay)."
     ]
 
 

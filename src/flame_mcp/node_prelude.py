@@ -39,13 +39,25 @@ ACTION_LINK_TYPES: tuple[str, ...] = (
 )
 """`PyActionNode.connect_nodes` link types, from its docstring on Flame 2025.2.4."""
 
+SHADER_SUFFIXES: tuple[str, ...] = (".glsl", ".mx")
+"""The shader files `node.create` loads into a Matchbox."""
+
 NODE_HELPER = """
+_SHADER_SUFFIXES = @SHADER_SUFFIXES@
 _ACTION_FAMILY = ('PyActionNode', 'PyImageNode', 'PyGMaskTracerNode')
 _ACTION_LINK_TYPES = ('default', 'look at', 'gmask', 'gmask exclusive', 'light',
                       'light exclusive', 'mimic')
 # node types for which Flame 2025.2.4 makes a second node of the listed types along with the one
 # asked for (measured: creating each of the 97 types of a Batch group one by one)
 _NODE_COMPANIONS = {'Colour Blend': ('Group Input',), 'Matte Blend': ('Group Input',)}
+# node types that do nothing as they are created: what the new node's answer says in `degraded`
+# (measured on Flame 2025.2.4 and 2026.2.3)
+_NODE_NOTES = {
+    'Match Grain': (
+        'A new Match Grain adds no grain: its curves have no keys. Write {"keys": [[0, 1], '
+        '[1, 1]]} with node.write_channels to State/TopCurve/Channel:Red, :Green and :Blue.'
+    ),
+}
 # node types whose own setup file does not end in "<type>_node" (measured on Flame 2025.2.4 and,
 # for the GMask Tracer, 2026.2.3)
 _NODE_SETUP_EXTENSION = {'render': 'output_node', 'gmask_tracer': 'mask_node'}
@@ -251,7 +263,7 @@ def _type_error(what, wanted, hits, count, lister):
     )
 
 
-def _create_node(batch, node_type, name):
+def _create_node(batch, node_type, name, shader=None):
     types = _node_types(batch)
     requested_type = node_type
     node_type, hits = _canonical_type(types, requested_type)
@@ -269,7 +281,17 @@ def _create_node(batch, node_type, name):
             'a node named ' + repr(name) + ' already exists in this Batch group (a non-current '
             'group would silently get two nodes with one name)',
         )
-    node = batch.create_node(node_type)
+    if shader is None:
+        node = batch.create_node(node_type)
+    else:
+        import os
+        if not (shader.endswith(_SHADER_SUFFIXES) and os.path.isfile(shader)):
+            raise _OpError(
+                'PRECONDITION_UNMET',
+                'no shader file at ' + repr(shader) + ': create_node was NOT called (for a path '
+                'that is not there Flame makes an empty node without an error)',
+            )
+        node = batch.create_node(node_type, shader)
     after_nodes = list(batch.nodes)
     after = [_try(lambda n=n: _v(n.name)) for n in after_nodes]
     inserted = _inserted_index(before_keys, _node_keys(after_nodes))
@@ -352,7 +374,7 @@ def _create_node(batch, node_type, name):
             row = _try(lambda: _node_row(final_nodes[inserted], counts))
         else:
             row = _try(lambda: _node_row(_resolve_node(batch, final_name), counts))
-    return {
+    out = {
         'requestedType': requested_type,
         'canonicalType': node_type,
         'requestedName': name,
@@ -367,6 +389,11 @@ def _create_node(batch, node_type, name):
         'error': error,
         'errorCode': error_code,
     }
+    if shader is not None:
+        out['shader'] = shader
+    if error is None and node_type in _NODE_NOTES:
+        out['degradedNotes'] = [_NODE_NOTES[node_type]]
+    return out
 
 
 def _links_involving(batch, name):
@@ -888,7 +915,7 @@ def _node_load_setup(batch, node, path):
     }
     _node_links_report(out, links_before, links_after)
     return out
-"""
+""".replace("@SHADER_SUFFIXES@", repr(SHADER_SUFFIXES))
 
 ACTION_HELPER = """
 def _action_family(node):

@@ -5,6 +5,7 @@ is `action_edit_prelude`; the other `action` ops are in `ops/action.py`."""
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from typing import Any, Final
 
@@ -150,6 +151,23 @@ def _add_media_to_python(args: Mapping[str, Any]) -> str:
         selectors.resolve_code(args["target"], "target"),
         f"_result = _ae_add_media(target__batch, target, {args.get('name')!r})",
         raise_if_error("SILENT_NOOP"),
+    )
+
+
+_FLAME_RENAMES: Final[re.Pattern[str]] = re.compile(r"(layer_?)?[0-9]+", re.ASCII)
+"""The media names Flame changes: `layer2` came out as `media1`, `layer_1` as `media_1`, `1` as
+`_1`; `plate1` and `shot_010` stay (Flame 2025.2.4 and 2026.2.3)."""
+
+
+def _add_media_precheck(args: Mapping[str, Any], policy: Any) -> Refusal | None:
+    name = args.get("name")
+    if name is None or _FLAME_RENAMES.fullmatch(name) is None:
+        return None
+    return Refusal(
+        "INVALID_ARGS",
+        f"nothing was run: Flame gives a media named {name!r} another name; give a name that is "
+        "not a number, alone or after `layer`",
+        result={"ran": False},
     )
 
 
@@ -313,14 +331,16 @@ def _register_add_media(registry: Registry) -> None:
                 OperationParam(
                     name="name",
                     type="string",
-                    description="A name for the media node that no node of the group has, without "
-                    "a control character such as a newline.",
+                    description="A name for the media node that no node of the group has and "
+                    "that is not a number, alone or after `layer` (Flame changes `7`, `layer1` and "
+                    "`layer_1`), without a control character such as a newline.",
                     non_empty=True,
                     no_control=True,
                 ),
             ),
             accepts=("node",),
             to_python=_add_media_to_python,
+            precheck=_add_media_precheck,
             checkpoint=_node_checkpoint(check=_add_media_check),
             requires=("PyActionNode.add_media", "PyActionNode.media_nodes", *INNER_REQUIRES),
         )

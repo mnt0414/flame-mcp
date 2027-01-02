@@ -458,6 +458,16 @@ def _write_attr(obj, key, want, current, group):
     getattr(obj, key).set_value(want)
 
 
+def _refuse_action_resolution(obj):
+    # set_value raises nothing and changes nothing
+    if type(obj).__name__ == 'PyActionNode':
+        raise _OpError(
+            'PRECONDITION_UNMET',
+            'this op does not write the resolution of an Action. To change the '
+            'size, put a Resize & Crop node after it.',
+        )
+
+
 def _set_attributes(obj, values, group=None, expected=None, restoring=False):
     if not isinstance(values, dict) or len(values) == 0:
         raise _OpError('INVALID_ARGS', 'values must be a non-empty object {attribute: value}')

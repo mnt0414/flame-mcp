@@ -53,8 +53,12 @@ CATEGORY = Category(
 
 
 NODE_COUNT_BUDGET_S: Final[float] = 5.0
-"""`batch.list` with `node_counts=true` or `outputs=true` stops reading groups after this long (the
-first group is always read). Reading a non-current group's nodes makes Flame load the group."""
+"""`batch.list` with `node_counts=true`, `outputs=true` or `reels=true` stops reading groups after
+this long (the first group is always read). Reading a non-current group's nodes makes Flame load
+the group."""
+
+MAX_LISTED_CLIPS: Final[int] = 50
+"""Most clips `batch.list` with `reels=true` lists for one group, over all its reels."""
 
 
 def _list_to_python(args: Mapping[str, Any]) -> str:
@@ -62,6 +66,7 @@ def _list_to_python(args: Mapping[str, Any]) -> str:
     offset = args["offset"]
     node_counts = bool(args["node_counts"])
     outputs = bool(args.get("outputs", False))
+    reels = bool(args.get("reels", False))
     return build_source(
         "\n".join(
             [
@@ -79,6 +84,7 @@ def _list_to_python(args: Mapping[str, Any]) -> str:
                 "    _current_error = type(_cur_exc).__name__ + ': ' + str(_cur_exc)",
                 f"_node_counts = {node_counts!r}",
                 f"_outputs = {outputs!r}",
+                f"_reels = {reels!r}",
                 "def _output_row(_n):",
                 "    _is_writer = type(_n).__name__ == 'PyWriteFileNode'",
                 "    _row = {",
@@ -108,6 +114,8 @@ def _list_to_python(args: Mapping[str, Any]) -> str:
                 "            for _n in _nodes",
                 "            if type(_n).__name__ in _RENDER_PY_TYPES",
                 "        ]",
+                "    if _reels:",
+                f"        _item.update(_listed_reels(_g, {MAX_LISTED_CLIPS}))",
                 "    return _item",
                 f"_limit = {limit!r}",
                 f"_offset = {offset!r}",
@@ -119,7 +127,7 @@ def _list_to_python(args: Mapping[str, Any]) -> str:
                 "_items = []",
                 "_stopped_early = None",
                 "for _g in _page:",
-                "    _timed = _node_counts or _outputs",
+                "    _timed = _node_counts or _outputs or _reels",
                 "    if _timed and _items and _time.monotonic() - _started > _budget:",
                 "        _stopped_early = {",
                 "            'reason': 'time budget',",
@@ -641,7 +649,16 @@ def register(registry: Registry) -> None:
                 "`outputs` to each item, one {name, kind ('render' or 'write_file'), bypass} "
                 "per Render / Write File node plus `destination` (Render) or `mediaPath` "
                 "(Write File), each null when it cannot be read; it loads non-current groups the "
-                "same way. With node_counts=true or outputs=true the "
+                "same way. reels=true adds `reels` (schematic) and `shelfReels` to each item, "
+                "one {name, clipCount, clips} per reel; a clip is {name, frames, width, height, "
+                "bitDepth, filePath}, each null when it cannot be read. At most "
+                f"{MAX_LISTED_CLIPS} clips are listed per group (schematic reels first): "
+                "clipsTruncated=true says some were left out, and clipCount stays the whole "
+                "count of the reel. Sequences in a reel are not listed (batch.info names them). "
+                "A page too large for one response comes back with `items` collapsed to "
+                "{count, omitted}: with reels=true keep `limit` at 20 or less, and when it "
+                "happens read the same `offset` again with a smaller `limit`. "
+                "With node_counts=true, outputs=true or reels=true the "
                 "page stops after a time budget (the first group is always read): the items "
                 "read so far are returned with truncated=true, `nextOffset` (the offset to "
                 "continue from) and `stoppedEarly` {reason, budgetS, read}. "
@@ -668,6 +685,13 @@ def register(registry: Registry) -> None:
                     required=False,
                     default=False,
                 ),
+                OperationParam(
+                    name="reels",
+                    type="boolean",
+                    description="Add the clips of each reel (`reels`, `shelfReels`) to each item.",
+                    required=False,
+                    default=False,
+                ),
             ),
             to_python=_list_to_python,
             requires=(
@@ -676,6 +700,20 @@ def register(registry: Registry) -> None:
                 "PyBatch.name",
                 "PyBatch.uid",
                 "PyBatch.nodes",
+                "PyBatch.reels",
+                "PyBatch.shelf_reels",
+                "PyReel.name",
+                "PyReel.clips",
+                "PyClip.name",
+                "PyClip.duration",
+                "PyClip.width",
+                "PyClip.height",
+                "PyClip.bit_depth",
+                "PyClip.versions",
+                "PyVersion.tracks",
+                "PyTrack.segments",
+                "PySegment.file_path",
+                "PyTime.frame",
             ),
         )
     )

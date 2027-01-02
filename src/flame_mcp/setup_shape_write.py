@@ -91,7 +91,7 @@ def _points(raw: Any, where: str) -> tuple[tuple[Point, ...], list[str]]:
     return tuple(points), []
 
 
-def _keyed(raw: Any) -> tuple[Outline | None, list[str]]:
+def read_keyed(raw: Any) -> tuple[Outline | None, list[str]]:
     if not isinstance(raw, list | tuple) or not raw:
         return None, ["shapes must be a list of at least one {frame, points}"]
     shapes: list[tuple[float, tuple[Point, ...]]] = []
@@ -157,7 +157,7 @@ def read_outline(
     if (points is None) == (shapes is None):
         return None, ["give exactly one of points and shapes"]
     if shapes is not None:
-        outline, problems = _keyed(shapes)
+        outline, problems = read_keyed(shapes)
     else:
         read, problems = _points(points, "points")
         outline = Outline(((None, read),))

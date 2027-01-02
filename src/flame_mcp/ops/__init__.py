@@ -9,10 +9,12 @@ from __future__ import annotations
 
 from flame_mcp.ops import (
     action,
+    action_create_mask,
     action_edit,
     action_switches,
     action_write_shape,
     batch,
+    batch_append,
     batch_delete,
     checkpoints,
     desktop,
@@ -86,6 +88,7 @@ def register_all(registry: Registry) -> None:
     segment_effects.register(registry)
     segment_extract.register(registry)
     batch.register(registry)
+    batch_append.register(registry)
     batch_delete.register(registry)
     node.register(registry)
     node_edit_setup.register(registry)
@@ -94,6 +97,7 @@ def register_all(registry: Registry) -> None:
     action.register(registry)
     action_edit.register(registry)
     action_write_shape.register(registry)
+    action_create_mask.register(registry)
     action_switches.register(registry)
     setup_channels.register(registry)
     render.register(registry)

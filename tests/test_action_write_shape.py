@@ -322,3 +322,59 @@ def test_a_plan_keeps_the_steps_before_the_refused_one(rig: Rig, tracer: Tracer)
     env = rig.do("plan.run", {"steps": steps})
     assert env["ok"] is False and env["result"]["stoppedAt"] == 1, env
     assert tracer.loads == 1 and "give frame_size" in str(env)
+
+
+def keyed(*shapes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{"frame": 10 * n + 1, "points": points} for n, points in enumerate(shapes)]
+
+
+def shifted(x: float) -> list[dict[str, Any]]:
+    return [{**point, "x": point["x"] + x} for point in RECT]
+
+
+def test_shape_keys_that_are_one_shape_in_motion_are_written_and_pointed_out(
+    rig: Rig, tracer: Tracer
+) -> None:
+    env = write(rig, shapes=keyed(RECT, shifted(40), shifted(80)))
+    assert env["ok"] is True, env
+    assert env["result"]["after"]["shapeFrames"] == [1, 11, 21]
+    assert env["result"]["fit"] == {
+        "maxError": 0.0,
+        "betweenKeys": {"maxDifference": 0.0, "frame": 2},
+    }
+    [note] = env["degraded"]
+    assert "action.create_mask" in note and "3 keyed shapes" in note and "1.5 px" in note
+
+
+def test_shape_keys_that_are_all_the_same_are_pointed_out(rig: Rig, tracer: Tracer) -> None:
+    env = write(rig, shapes=keyed(RECT, RECT, RECT))
+    assert env["ok"] is True and env["result"]["fit"]["maxError"] == 0.0, env
+    [note] = env["degraded"]
+    assert "the same" in note and "points" in note and "create_mask" not in note
+
+
+@pytest.mark.parametrize(
+    "shapes",
+    [
+        keyed(RECT, shifted(40)),
+        keyed(RECT, shifted(40), [{**RECT[0], "x": -90}, *RECT[1:]]),
+        keyed(*[[{"x": 5, "y": 5}] * 4] * 3),
+    ],
+    ids=["two shapes", "a shape that changes", "one place"],
+)
+def test_other_shape_keys_are_written_without_a_note(
+    rig: Rig, tracer: Tracer, shapes: list[dict[str, Any]]
+) -> None:
+    env = write(rig, shapes=shapes)
+    assert env["ok"] is True and env["degraded"] == [] and "fit" not in env["result"], env
+
+
+def test_a_write_that_failed_has_no_note_about_the_shape_keys(rig: Rig, tracer: Tracer) -> None:
+    tracer.on_load = lambda text: text.replace("PointData 20.5", "PointData 21.5")
+    env = write(rig, shapes=keyed(RECT, shifted(40), shifted(80)))
+    assert env["errorCode"] == "FLAME_API_ERROR" and "fit" not in env["result"], env
+
+
+def test_a_shape_key_that_shrinks_to_a_place_has_no_note(rig: Rig, tracer: Tracer) -> None:
+    env = write(rig, shapes=keyed(RECT, [{"x": 5, "y": 5}] * 4, RECT))
+    assert env["ok"] is True and env["degraded"] == [] and "fit" not in env["result"], env

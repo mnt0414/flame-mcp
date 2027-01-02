@@ -229,6 +229,22 @@ def test_add_media_refuses_a_name_that_is_taken(rig: Rig) -> None:
     assert env["errorCode"] == "INVALID_ARGS" and left_nothing_behind(rig)
 
 
+@pytest.mark.parametrize("name", ["layer1", "layer_10", "7"])
+def test_add_media_refuses_a_name_flame_changes(rig: Rig, name: str) -> None:
+    make_current(rig)
+    env = rig.do("action.add_media", {"target": ACTION, "name": name})
+    assert env["errorCode"] == "INVALID_ARGS", env
+    assert "another name" in env["error"] and env["result"] == {"ran": False}
+    assert rig.exec.calls == [] and rig.records() == []
+
+
+@pytest.mark.parametrize("name", ["plate1", "shot_010", "bg_v2", "layer1_bg"])
+def test_add_media_takes_another_name_with_a_number(rig: Rig, name: str) -> None:
+    make_current(rig)
+    env = rig.do("action.add_media", {"target": ACTION, "name": name})
+    assert env["ok"] is True and env["result"]["media"] == name, env
+
+
 @pytest.fixture
 def scene(tmp_path: Path) -> str:
     path = tmp_path / "scene.fbx"

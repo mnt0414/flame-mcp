@@ -48,6 +48,7 @@ from flame_mcp.runtime import ServerContext
 from flame_mcp.saved_read import BASE_ARG, DIR_ARG
 from flame_mcp.timeline_purge import (
     DEFAULT_OLDER_THAN_DAYS,
+    LAST_DAY_PREFIX_MIN,
     MAX_GROUPS,
     purge_checkpoints,
     purge_precheck,
@@ -266,16 +267,17 @@ def _list_checkpoints(args: Mapping[str, Any], ctx: ServerContext) -> ServerResu
     newest_first = list(reversed(list(index.checkpoints.values())))
     page = newest_first[offset : offset + limit]
     items = [_list_row(r, index) for r in page]
-    return ServerResult(
-        result={
-            "total": len(newest_first),
-            "offset": offset,
-            "shown": len(items),
-            "truncated": offset + len(items) < len(newest_first),
-            "items": items,
-            "skippedLines": read.skipped_lines,
-        }
-    )
+    result = {
+        "total": len(newest_first),
+        "offset": offset,
+        "shown": len(items),
+        "truncated": offset + len(items) < len(newest_first),
+        "items": items,
+        "skippedLines": read.skipped_lines,
+    }
+    if result["truncated"]:
+        result["nextOffset"] = offset + len(items)
+    return ServerResult(result=result)
 
 
 def _purge(args: Mapping[str, Any], ctx: ServerContext) -> ServerResult:
@@ -552,7 +554,10 @@ def register(registry: Registry) -> None:
                 "journal's `checkpoints` folder, saved MORE than `older_than_days` days ago; Flame "
                 "is not called. journal.revert and journal.restore_checkpoint of a deleted setup "
                 "are no longer possible; a setup older than 30 days usually has no journal record "
-                "left, so neither can use it anyway. `older_than_days` is at least 1. Result: "
+                "left, so neither can use it anyway. `batch_prefix` keeps only the setups whose "
+                "recorded Batch group name starts with it. `older_than_days` is at least 1, or 0 "
+                f"with a `batch_prefix` of at least {LAST_DAY_PREFIX_MIN} characters; what was "
+                "saved in the last 10 minutes stays. Result: "
                 "count, bytes, recorded (how many of them the journal still names), byBatch "
                 "[{batch, count, bytes, oldest, newest}] (batch null = "
                 "not known), candidates [{id, saved, bytes, batch, recorded, path}] (the "
@@ -562,7 +567,11 @@ def register(registry: Registry) -> None:
                 "the folder that batch.checkpoint "
                 "did not give: NEVER deleted), token. A real run adds purgedCount, purgedBytes, "
                 "notDeleted [{id, reason, usable}] (usable false = a part of it is "
-                "gone) and purgeRecord. Not while another server restores or loads one of these "
+                "gone) and purgeRecord. With batch_prefix also batchPrefix and unnamedCount "
+                "(setups old enough whose Batch group name no record holds: not deleted). "
+                "A dry run also gives lastDay {count, bytes, recorded, batches}: the "
+                "candidates saved within the last day. "
+                "Not while another server restores or loads one of these "
                 "setups: only what the journal said at the start is held. `groups` is refused. "
                 "dry_run, `token` "
                 "and asking the user are as below. "
@@ -606,8 +615,8 @@ def register(registry: Registry) -> None:
                 "that holds a stashed copy not purged yet. A real run (dry_run=false) needs "
                 "`token`: the value the dry run just "
                 "returned (result.token, a digest of the candidate list). Without it, or when "
-                "the candidates changed since (or older_than_days or groups differ; the order of "
-                "groups does not matter), nothing is deleted "
+                "the candidates changed since (or older_than_days, groups or batch_prefix "
+                "differ; the order of groups does not matter), nothing is deleted "
                 "(PRECONDITION_UNMET). Look at the candidates of the dry run first, and ask the "
                 "user before a real run. Denied by a read-only server like every destructive "
                 "op, dry_run included."
@@ -632,7 +641,8 @@ def register(registry: Registry) -> None:
                     description=(
                         "Only checkpoints recorded more than this many days ago (integer >= 0; "
                         f"default {DEFAULT_OLDER_THAN_DAYS} when `groups` is not given). Not "
-                        "allowed together with `groups`."
+                        "allowed together with `groups`. kind='batch': 1 or more, or 0 with "
+                        "`batch_prefix`."
                     ),
                     required=False,
                     integer=True,
@@ -651,6 +661,17 @@ def register(registry: Registry) -> None:
                     required=False,
                 ),
                 OperationParam(
+                    name="batch_prefix",
+                    type="string",
+                    description=(
+                        "kind='batch' only: delete only setups whose recorded Batch group name "
+                        "starts with this (ASCII, case-sensitive; at least "
+                        f"{LAST_DAY_PREFIX_MIN} characters when older_than_days is 0)."
+                    ),
+                    required=False,
+                    non_empty=True,
+                ),
+                OperationParam(
                     name="dry_run",
                     type="boolean",
                     description=(
@@ -664,8 +685,8 @@ def register(registry: Registry) -> None:
                     name="token",
                     type="string",
                     description=(
-                        "result.token of a dry run with the same kind / older_than_days / groups; "
-                        "required when dry_run is false."
+                        "result.token of a dry run with the same kind / older_than_days / groups / "
+                        "batch_prefix; required when dry_run is false."
                     ),
                     required=False,
                     non_empty=True,
